@@ -11,6 +11,7 @@ and the brain can start. The final transcript is delivered later through
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 import time
 from dataclasses import dataclass, field
@@ -117,6 +118,12 @@ class VoicePipeline:
         start = time.monotonic()
         vad: EnergyVAD | None = None
         last_partial = 0.0
+        rate_limited_until = 0.0
+        partials_enabled = (
+            self.partial_every_s is not None
+            and self.partial_every_s >= 0
+            and not math.isinf(self.partial_every_s)
+        )
         self.had_final_decision_failure = False
         self._fired = False
         pending: asyncio.Task | None = None
@@ -125,11 +132,14 @@ class VoicePipeline:
         early: EarlyTranscriber | None = None
 
         async def partial(pcm: bytes, rate: int) -> None:
-            nonlocal pending_fired
+            nonlocal pending_fired, rate_limited_until
             t0 = time.perf_counter()
             try:
                 text = clean_transcript(await self.stt.transcribe(pcm, rate))
-            except Exception:
+            except Exception as exc:
+                if getattr(exc, "status", None) == 429 or "HTTP 429" in str(exc):
+                    cooldown = getattr(exc, "retry_after", None) or 15.0
+                    rate_limited_until = max(rate_limited_until, time.monotonic() + min(max(cooldown, 5.0), 60.0))
                 return
             if not accept_partials:
                 return
@@ -168,8 +178,10 @@ class VoicePipeline:
                     vad = EnergyVAD(rate=rate)
                 # Copy the utterance so far only when we can submit it.
                 partial_due = (
-                    accept_partials
+                    partials_enabled
+                    and accept_partials
                     and (pending is None or pending.done())
+                    and time.monotonic() >= rate_limited_until
                     and time.monotonic() - last_partial >= self.partial_every_s
                 )
                 fed = False

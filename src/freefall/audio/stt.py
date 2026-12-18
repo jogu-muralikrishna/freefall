@@ -19,6 +19,7 @@ means the service detects it.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import ipaddress
@@ -26,12 +27,13 @@ import math
 import re
 import time
 import wave
-from typing import Protocol
+from typing import Any, Callable, Protocol
 
 import httpx
 
 from ..config import Config, split_spec
 from ..providers._http import _safe_error_text, client
+from ..providers.base import parse_retry_after
 from .local_speech import LocalSpeechError, LocalTranscription, is_local
 
 LOCAL_VENDOR = "whisper-local"
@@ -91,6 +93,37 @@ class MissingSTTKey(RuntimeError):
         self.vendor_label = VENDOR_LABELS.get(vendor, vendor)
 
 
+class RateLimitedSTTError(RuntimeError):
+    """The speech-to-text endpoint returned HTTP 429 after retries."""
+
+    status = 429
+
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+_MAX_429_RETRIES = 2
+_MAX_429_WAIT_S = 5.0
+
+
+async def _post_with_429_retry(request_fn: Callable[[], Any]) -> httpx.Response:
+    """Run an async HTTP POST, retrying only HTTP 429 with Retry-After or short backoff."""
+    for attempt in range(_MAX_429_RETRIES + 1):
+        resp = await request_fn()
+        if resp.status_code != 429:
+            return resp
+        retry_after = parse_retry_after(resp.headers.get("retry-after"))
+        if attempt >= _MAX_429_RETRIES:
+            raise RateLimitedSTTError(
+                f"STT HTTP 429: {_safe_error_text(resp.content, 200)}",
+                retry_after=retry_after,
+            )
+        wait_s = retry_after if retry_after is not None else 1.5 * (2**attempt)
+        await asyncio.sleep(min(max(wait_s, 0.5), _MAX_429_WAIT_S))
+    raise AssertionError("unreachable")
+
+
 def missing_key(stt: object) -> bool:
     """True when `stt` would refuse every utterance for want of a key, so a
     caller can say so before recording instead of after each utterance.
@@ -147,12 +180,14 @@ class OpenAITranscription:
         t0 = time.perf_counter()
         data = self.form()
         self.last_request = data
-        resp = await client(self.base_url).post(
-            f"{self.base_url}/audio/transcriptions",
-            headers={"authorization": f"Bearer {self._key}"} if self._key else {},
-            data=data,
-            files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
-            timeout=httpx.Timeout(30.0),
+        resp = await _post_with_429_retry(
+            lambda: client(self.base_url).post(
+                f"{self.base_url}/audio/transcriptions",
+                headers={"authorization": f"Bearer {self._key}"} if self._key else {},
+                data=data,
+                files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
+                timeout=httpx.Timeout(30.0),
+            )
         )
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
@@ -198,11 +233,13 @@ class GeminiTranscription:
             "generationConfig": {"temperature": 0.0, "maxOutputTokens": 256},
         }
         t0 = time.perf_counter()
-        resp = await client(self.base_url).post(
-            f"{self.base_url}/models/{self.model}:generateContent",
-            headers={"x-goog-api-key": self._key, "content-type": "application/json"},
-            json=payload,
-            timeout=httpx.Timeout(30.0),
+        resp = await _post_with_429_retry(
+            lambda: client(self.base_url).post(
+                f"{self.base_url}/models/{self.model}:generateContent",
+                headers={"x-goog-api-key": self._key, "content-type": "application/json"},
+                json=payload,
+                timeout=httpx.Timeout(30.0),
+            )
         )
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
@@ -368,11 +405,13 @@ class DeepSeekTranscription:
         if (seconds := pcm_seconds(pcm, rate)) > self.MAX_SECONDS:
             raise AudioTooLong("DeepSeek", seconds, self.MAX_SECONDS)
         t0 = time.perf_counter()
-        resp = await client(self.base_url).post(
-            f"{self.base_url}/v1/tools/asr",
-            headers={"authorization": f"Bearer {self._key}"},
-            files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
-            timeout=httpx.Timeout(30.0),
+        resp = await _post_with_429_retry(
+            lambda: client(self.base_url).post(
+                f"{self.base_url}/v1/tools/asr",
+                headers={"authorization": f"Bearer {self._key}"},
+                files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
+                timeout=httpx.Timeout(30.0),
+            )
         )
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
