@@ -129,12 +129,12 @@ async def _post_with_429_retry(request_fn: Callable[[], Any]) -> httpx.Response:
         detail = _safe_error_text(resp.content, 200)
         if _is_insufficient_quota(resp.content):
             raise InsufficientQuotaSTTError(
-                f"STT HTTP 429: insufficient quota ({detail})",
+                f"STT HTTP 429: {detail} (insufficient quota)",
                 retry_after=retry_after,
             )
         if attempt >= _MAX_429_RETRIES:
             raise RateLimitedSTTError(
-                f"STT HTTP 429: rate limit exceeded ({detail})",
+                f"STT HTTP 429: {detail} (rate limit exceeded)",
                 retry_after=retry_after,
             )
         wait_s = retry_after if retry_after is not None else 1.5 * (2**attempt)

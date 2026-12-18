@@ -1301,6 +1301,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     if (
         split_spec(cfg.stt)[0] not in {"gemini", "fake", "off", "whisper-local"}
         and not is_local(cfg.stt)
+        and callable(getattr(cfg, "api_key", None))
         and cfg.api_key("gemini")
     ):
         stt = FallbackSTT(
