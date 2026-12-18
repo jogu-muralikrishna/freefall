@@ -34,8 +34,8 @@ This repository adds a ready-to-use **Windows Continuous Voice Launcher**, **Flo
 ### Quick Start on Windows (PowerShell)
 Requires **Python 3.12+** (older Python 3.8 environments fail with a `SyntaxError` in `cli.py`).
 ```powershell
-git clone https://github.com/jogu-muralikrishna/freefall.git C:\Users\aravi\freefall
-cd C:\Users\aravi\freefall
+git clone https://github.com/jogu-muralikrishna/freefall.git "$HOME\freefall"
+cd "$HOME\freefall"
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip setuptools wheel
 .\.venv\Scripts\python.exe -m pip install -e ".[voice]"

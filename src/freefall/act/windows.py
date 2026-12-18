@@ -299,11 +299,18 @@ class WindowsBackend:
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
 
+_VSCODE_TARGETS = (
+    "code",
+    r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe",
+    r"%ProgramFiles%\Microsoft VS Code\Code.exe",
+    "Visual Studio Code",
+)
+
 _APP_ALIASES: dict[str, tuple[str, ...]] = {
-    "vs code": ("code", r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe", r"%ProgramFiles%\Microsoft VS Code\Code.exe", "Visual Studio Code"),
-    "vscode": ("code", r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe", r"%ProgramFiles%\Microsoft VS Code\Code.exe", "Visual Studio Code"),
-    "visual studio code": ("code", r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe", r"%ProgramFiles%\Microsoft VS Code\Code.exe", "Visual Studio Code"),
-    "code": ("code", r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe", r"%ProgramFiles%\Microsoft VS Code\Code.exe", "Visual Studio Code"),
+    "vs code": _VSCODE_TARGETS,
+    "vscode": _VSCODE_TARGETS,
+    "visual studio code": _VSCODE_TARGETS,
+    "code": _VSCODE_TARGETS,
     "notepad": ("notepad.exe",),
     "calculator": ("calc.exe",),
     "calc": ("calc.exe",),
