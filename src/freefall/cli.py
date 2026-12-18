@@ -161,12 +161,99 @@ def _vendor_has_key(cfg: Config, spec: str) -> bool:
     return key_vendor is None or cfg.api_key(key_vendor) is not None
 
 
+_PROVIDER_ALTERNATIVES = (
+    ("gemini", "gemini:gemini-3.1-flash-lite"),
+    ("openai", "openai:gpt-6-luna"),
+    ("anthropic", "anthropic:claude-haiku-5-5"),
+    ("openrouter", "openrouter:anthropic/claude-haiku-5.5"),
+    ("deepseek", "deepseek:deepseek-flash"),
+)
+
 _STT_ALTERNATIVES = (
     ("gemini", "gemini:gemini-3.1-flash-lite"),
     ("openai", "openai:gpt-4o-mini-transcribe"),
     ("groq", "groq:whisper-large-v3-turbo"),
     ("deepseek", "deepseek:asr"),
 )
+
+_DECIDER_ALTERNATIVES = (
+    ("gemini", "structured:gemini:gemini-3.1-flash-lite"),
+    ("openai", "openai:gpt-6-luna"),
+)
+
+
+def _apply_key_defaults(cfg: Config) -> list[str]:
+    """When provider/stt/decider were not explicitly set and lack a key, pick a
+    vendor whose key is set (preferring Gemini). Returns human-readable notes."""
+    chosen: list[str] = []
+    if "provider" not in cfg.named and not _vendor_has_key(cfg, cfg.provider):
+        for vendor, spec in _PROVIDER_ALTERNATIVES:
+            if cfg.api_key(vendor) is not None:
+                cfg.provider = spec
+                chosen.append(f"provider={spec} ({KEY_ENV_FOR.get(vendor, vendor)})")
+                break
+    if "stt" not in cfg.named and not _vendor_has_key(cfg, cfg.stt):
+        for vendor, spec in _STT_ALTERNATIVES:
+            if cfg.api_key(vendor) is not None:
+                cfg.stt = spec
+                chosen.append(f"stt={spec} ({KEY_ENV_FOR.get(vendor, vendor)})")
+                break
+    if "decider" not in cfg.named and not _vendor_has_key(cfg, cfg.decider):
+        for vendor, spec in _DECIDER_ALTERNATIVES:
+            if cfg.api_key(vendor) is not None:
+                cfg.decider = spec
+                chosen.append(f"decider={spec} ({KEY_ENV_FOR.get(vendor, vendor)})")
+                break
+        else:
+            cfg.decider = "local"
+            chosen.append("decider=local")
+    return chosen
+
+
+def _key_prefix_warning(vendor: str, key: str) -> str | None:
+    """Warn when an API key looks like it belongs to another vendor."""
+    if vendor in {"openai", "anthropic", "openrouter"} and (key.startswith("AIza") or key.startswith("AQ.")):
+        return "looks like a Gemini key (starts with AIza/AQ.)"
+    if vendor == "gemini" and key.startswith("sk-"):
+        return "looks like an OpenAI/Anthropic/OpenRouter key (starts with sk-)"
+    return None
+
+
+async def _validate_key(vendor: str, cfg: Config) -> str:
+    """Validate one configured key with a cheap GET /models call (never raises)."""
+    import httpx
+
+    from .audio.stt import _is_insufficient_quota
+    from .providers._http import client
+
+    key = cfg.api_key(vendor)
+    if not key:
+        return ""
+    try:
+        base_url = cfg.base_url(vendor)
+    except Exception:
+        return ""
+    if not base_url:
+        return ""
+    if vendor == "gemini":
+        url, headers = f"{base_url}/models", {"x-goog-api-key": key}
+    elif vendor == "anthropic":
+        url, headers = f"{base_url}/models", {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    elif vendor in {"openai", "openrouter", "deepseek", "groq", "openai-compatible"}:
+        url, headers = f"{base_url}/models", {"authorization": f"Bearer {key}"}
+    else:
+        return ""
+    try:
+        resp = await client(base_url).get(url, headers=headers, timeout=httpx.Timeout(2.5))
+    except Exception:
+        return "unreachable"
+    if resp.status_code < 400:
+        return "valid"
+    if resp.status_code in (401, 403):
+        return f"invalid ({resp.status_code})"
+    if resp.status_code == 429:
+        return "no credit (429)" if _is_insufficient_quota(resp.content) else "rate-limited (429)"
+    return f"error ({resp.status_code})"
 
 
 def _available_provider_hint(cfg: Config) -> str:
@@ -792,6 +879,7 @@ def _port_open(host: str, port: int) -> bool:
 
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
+    _apply_key_defaults(cfg)
     print(f"freefall {__version__} doctor\n")
     print_report(f"Permissions of {_host_app()}, the app that runs this terminal (only for freefall run here):")
     perms = _perm_checks()
@@ -819,7 +907,7 @@ def cmd_doctor(args) -> int:
         print(f"\nDisplays: error {exc}")
     print()
     print_report("Provider keys (env var names only, values never printed):")
-    for vendor in (
+    vendors = (
         "openai",
         "anthropic",
         "gemini",
@@ -829,9 +917,34 @@ def cmd_doctor(args) -> int:
         "openai-compatible",
         "typesafe",
         "deepgram",
-    ):
+    )
+
+    async def _check_keys() -> dict[str, str]:
+        active = [v for v in vendors if cfg.api_key(v)]
+        if not active:
+            return {}
+        results = await asyncio.gather(*(_validate_key(v, cfg) for v in active))
+        return dict(zip(active, results))
+
+    key_checks = asyncio.run(_check_keys())
+    key_fixes: list[str] = []
+    for vendor in vendors:
         src = cfg.api_key_source(vendor)
-        status = f"found in ${src}" if src else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
+        if src:
+            details: list[str] = []
+            if check := key_checks.get(vendor):
+                details.append(check)
+            if warn := _key_prefix_warning(vendor, cfg.api_key(vendor) or ""):
+                details.append(f"warning: {warn}")
+                key_fixes.append(f"{src} {warn}; move it to the matching vendor variable.")
+            if check in {"invalid (401)", "invalid (403)"}:
+                key_fixes.append(f"{src} returned {check}; re-enter a valid key.")
+            elif check == "no credit (429)":
+                key_fixes.append(f"{src} returned {check}; check billing/quota or switch to another key.")
+            suffix = f" ({'; '.join(details)})" if details else ""
+            status = f"found in ${src}{suffix}"
+        else:
+            status = "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
         print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
     print("\nLocal OpenAI-compatible servers:")
     local = asyncio.run(_local_servers(cfg))
@@ -880,7 +993,7 @@ def cmd_doctor(args) -> int:
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
-    fixes = app_fixes + doctor_fixes(perms, keys, up, cfg, _host_app(), selection, app_installed=has_app)
+    fixes = app_fixes + key_fixes + doctor_fixes(perms, keys, up, cfg, _host_app(), selection, app_installed=has_app)
     if has_app:
         # Not fixes: turning these on helps only `freefall run` in this terminal, never Freefall.app.
         for fix in terminal_permission_fixes(perms, _host_app()):
@@ -1160,7 +1273,8 @@ async def _run_async(args, cfg: Config) -> int:
 async def _voice_start(args, cfg: Config, decider, brain, out):
     """Start the voice pipeline; return the first utterance addressed to us
     (possibly a partial, before the user finished speaking)."""
-    from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
+    from .audio import FallbackSTT, VoicePipeline, make_stt, mic_chunks, wav_chunks
+    from .audio.local_speech import is_local
     from .audio.stt import missing_key
     from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
     from .audio.early import early_enabled
@@ -1183,6 +1297,16 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         raise SystemExit(
             f"No key for speech to text {stt.name}, so nothing was recorded. Set "
             f"{env}{_available_stt_hint(cfg)}, or run freefall doctor."
+        )
+    if (
+        split_spec(cfg.stt)[0] not in {"gemini", "fake", "off", "whisper-local"}
+        and not is_local(cfg.stt)
+        and cfg.api_key("gemini")
+    ):
+        stt = FallbackSTT(
+            stt,
+            lambda: make_stt("gemini:gemini-3.1-flash-lite", cfg),
+            on_switch=out,
         )
     first: asyncio.Future = asyncio.get_running_loop().create_future()
 
@@ -1280,6 +1404,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
 def cmd_run(args) -> int:
     cfg = _config_from_args(args)
+    if chosen := _apply_key_defaults(cfg):
+        print("auto-selected from available API keys: " + ", ".join(chosen))
     # A blank path is falsy below and would quietly fall back to the mic or --text.
     if args.voice_file is not None and not args.voice_file.strip():
         print("error: --voice-file requires a nonblank WAV path", file=sys.stderr)

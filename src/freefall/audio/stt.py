@@ -94,29 +94,47 @@ class MissingSTTKey(RuntimeError):
 
 
 class RateLimitedSTTError(RuntimeError):
-    """The speech-to-text endpoint returned HTTP 429 after retries."""
+    """The speech-to-text endpoint returned HTTP 429."""
 
     status = 429
+    is_quota = False
 
     def __init__(self, message: str, retry_after: float | None = None):
         super().__init__(message)
         self.retry_after = retry_after
 
 
-_MAX_429_RETRIES = 2
+class InsufficientQuotaSTTError(RateLimitedSTTError):
+    """The speech-to-text endpoint returned HTTP 429 due to insufficient quota."""
+
+    is_quota = True
+
+
+_MAX_429_RETRIES = 3
 _MAX_429_WAIT_S = 5.0
 
 
+def _is_insufficient_quota(body: bytes) -> bool:
+    text = body.decode("utf-8", "replace").lower()
+    return any(tok in text for tok in ("insufficient_quota", "exceeded your current quota", "quota exceeded"))
+
+
 async def _post_with_429_retry(request_fn: Callable[[], Any]) -> httpx.Response:
-    """Run an async HTTP POST, retrying only HTTP 429 with Retry-After or short backoff."""
+    """Run an async HTTP POST, retrying real HTTP 429 rate limits up to 3 times."""
     for attempt in range(_MAX_429_RETRIES + 1):
         resp = await request_fn()
         if resp.status_code != 429:
             return resp
         retry_after = parse_retry_after(resp.headers.get("retry-after"))
+        detail = _safe_error_text(resp.content, 200)
+        if _is_insufficient_quota(resp.content):
+            raise InsufficientQuotaSTTError(
+                f"STT HTTP 429: insufficient quota ({detail})",
+                retry_after=retry_after,
+            )
         if attempt >= _MAX_429_RETRIES:
             raise RateLimitedSTTError(
-                f"STT HTTP 429: {_safe_error_text(resp.content, 200)}",
+                f"STT HTTP 429: rate limit exceeded ({detail})",
                 retry_after=retry_after,
             )
         wait_s = retry_after if retry_after is not None else 1.5 * (2**attempt)
@@ -199,7 +217,7 @@ class GeminiTranscription:
     _PROMPT = "Transcribe this audio verbatim. Return only the spoken words, or an empty string if there is no speech."
 
     def __init__(self, model: str, api_key: str | None, base_url: str, language: str = ""):
-        self.model = (model or "gemini-3.5-flash-lite").removeprefix("models/")
+        self.model = (model or "gemini-3.1-flash-lite").removeprefix("models/")
         self.name = f"gemini:{self.model}"
         self._key = api_key
         self.base_url = base_url
@@ -446,6 +464,43 @@ class FakeSTT:
         secs = len(pcm) / 2 / rate
         n = max(1, min(len(words), int(secs * 3)))
         return " ".join(words[:n])
+
+
+class FallbackSTT:
+    """Switch from a failing primary STT (429 / insufficient_quota) to Gemini STT."""
+
+    def __init__(
+        self,
+        primary: STT,
+        fallback_factory: Callable[[], STT],
+        on_switch: Callable[[str], None] | None = None,
+    ):
+        self._active = primary
+        self._fallback_factory = fallback_factory
+        self._on_switch = on_switch
+        self._switched = False
+
+    @property
+    def name(self) -> str:
+        return self._active.name
+
+    @property
+    def key_missing(self) -> bool:
+        return getattr(self._active, "key_missing", False)
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        try:
+            return await self._active.transcribe(pcm, rate)
+        except RateLimitedSTTError as exc:
+            if self._switched:
+                raise
+            self._switched = True
+            old_name = self._active.name
+            self._active = self._fallback_factory()
+            reason = "insufficient quota" if exc.is_quota else "rate limit (HTTP 429)"
+            if self._on_switch is not None:
+                self._on_switch(f"speech-to-text {old_name} failed ({reason}); switched to {self._active.name}")
+            return await self._active.transcribe(pcm, rate)
 
 
 def voice_stays_local(config: Config) -> bool:
