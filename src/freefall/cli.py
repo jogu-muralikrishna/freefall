@@ -1220,7 +1220,16 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
             if first.done():
                 continue
             if not warned_stt and pipe.stt_failures:
-                out(f"speech-to-text failed ({pipe.stt_failures[-1]}). Check --stt. Still listening.")
+                reason = pipe.stt_failures[-1]
+                if reason in ("HTTP 401", "HTTP 403"):
+                    vendor = split_spec(stt.name)[0]
+                    env = KEY_ENV_FOR.get(vendor, "your API key")
+                    out(
+                        f"speech-to-text failed ({reason}): API key rejected for {stt.name}. "
+                        f"Check {env} or --stt. Still listening."
+                    )
+                else:
+                    out(f"speech-to-text failed ({reason}). Check --stt. Still listening.")
                 warned_stt = True
             if not warned_decision and pipe.had_final_decision_failure:
                 out(
