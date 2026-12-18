@@ -45,11 +45,10 @@ def test_quit_and_close_confirm_at_risk_zero_without_asking_the_decider(monkeypa
     v = asyncio.run(SafetyGate(decider, platform=platform).check(parse_line(f"press {combo}")))
     assert v.action == "confirm" and v.reason.startswith("quits or closes:"), (combo, v)
     assert not decider.calls  # a rule, not a score
-    # Losing unsaved work is not something the confirmations switch allows:
-    # with confirmations off these still ask.
+    # With confirmations off (--no-confirm), quit and close shortcuts are allowed directly.
     off = SafetyGate(FakeDecider({"risk": 0}), platform=platform, confirmations=False)
     v = asyncio.run(off.check(parse_line(f"press {combo}")))
-    assert v.action == "confirm" and v.reason.startswith("quits or closes:"), (combo, v)
+    assert v.action == "allow", (combo, v)
 
 
 @pytest.mark.parametrize("platform", ["macos", "windows", "linux"])

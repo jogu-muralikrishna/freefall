@@ -114,7 +114,7 @@ def moves_focus(cmd: Command) -> bool:
     """A line after which keyboard focus may be somewhere else: the client's
     last focus report no longer counts until a newer one arrives."""
     v, a = cmd.verb, cmd.args
-    if v in ("el_focus", "el_type", "el_press", "click", "double", "drag", "open", "type"):
+    if v in ("el_focus", "el_type", "el_press", "click", "double", "drag", "open", "type", "paste"):
         return True
     if v in ("hold", "release"):
         # Any key but a lone modifier: arrows, Escape, letters with a held
@@ -146,7 +146,7 @@ def keeps_app(
         return False
     if v in ("move", "scroll"):
         return "x" not in a or isinstance(hit, dict)
-    if v in ("wait", "say", "note", "point", "inspect", "type"):
+    if v in ("wait", "say", "note", "point", "inspect", "type", "paste"):
         return True
     if v in ("click", "double", "el_focus", "el_type", "el_press"):
         el = a.get("element") if v.startswith("el_") else hit
@@ -160,7 +160,7 @@ def sends_keys(cmd: Command) -> bool:
     """A line whose input goes to the app with keyboard focus: type, press
     (key combos included), `type #N`, `press #N` and holding a key. A release
     is left out: letting go must always work."""
-    if cmd.verb in ("type", "press", "el_type", "el_press"):
+    if cmd.verb in ("type", "paste", "press", "el_type", "el_press"):
         return True
     return cmd.verb == "hold" and cmd.args.get("key") != "mouse"
 

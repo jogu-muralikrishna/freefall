@@ -7,8 +7,13 @@ tell agent input from real user input, like kCGEventSourceUserData on macOS.
 from __future__ import annotations
 
 import ctypes
+import os
+import re
+import shutil
+import subprocess
 import time
 from ctypes import wintypes
+from pathlib import Path
 
 from .._win32 import OUR_TAG, ensure_dpi_aware
 from .events import OSEvent
@@ -289,3 +294,144 @@ class WindowsBackend:
                 time.sleep(0.004)
             return
         raise ValueError(f"unknown event kind {e.kind}")
+
+
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
+
+_APP_ALIASES: dict[str, tuple[str, ...]] = {
+    "vs code": ("code", r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe", r"%ProgramFiles%\Microsoft VS Code\Code.exe", "Visual Studio Code"),
+    "vscode": ("code", r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe", r"%ProgramFiles%\Microsoft VS Code\Code.exe", "Visual Studio Code"),
+    "visual studio code": ("code", r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe", r"%ProgramFiles%\Microsoft VS Code\Code.exe", "Visual Studio Code"),
+    "code": ("code", r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe", r"%ProgramFiles%\Microsoft VS Code\Code.exe", "Visual Studio Code"),
+    "notepad": ("notepad.exe",),
+    "calculator": ("calc.exe",),
+    "calc": ("calc.exe",),
+    "cmd": ("cmd.exe",),
+    "command prompt": ("cmd.exe",),
+    "powershell": ("powershell.exe",),
+    "windows powershell": ("powershell.exe",),
+    "terminal": ("wt.exe", "cmd.exe"),
+    "windows terminal": ("wt.exe",),
+    "explorer": ("explorer.exe",),
+    "file explorer": ("explorer.exe",),
+    "chrome": ("chrome.exe", r"%ProgramFiles%\Google\Chrome\Application\chrome.exe", "Google Chrome"),
+    "google chrome": ("chrome.exe", r"%ProgramFiles%\Google\Chrome\Application\chrome.exe", "Google Chrome"),
+    "edge": ("msedge.exe", r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe", "Microsoft Edge"),
+    "microsoft edge": ("msedge.exe", r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe", "Microsoft Edge"),
+    "telegram": (r"%APPDATA%\Telegram Desktop\Telegram.exe", "Telegram"),
+    "whatsapp": ("WhatsApp",),
+}
+
+
+def set_clipboard_text(text: str) -> None:
+    """Put `text` onto the Windows clipboard as CF_UNICODETEXT."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = wintypes.LPVOID
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.restype = wintypes.HGLOBAL
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+
+    payload = (text.replace("\r\n", "\n").replace("\n", "\r\n") + "\0").encode("utf-16-le")
+    for attempt in range(5):
+        if user32.OpenClipboard(None):
+            break
+        if attempt == 4:
+            raise OSError(ctypes.get_last_error() or 1, "OpenClipboard failed")
+        time.sleep(0.01)
+
+    h_mem = None
+    try:
+        if not user32.EmptyClipboard():
+            raise OSError(ctypes.get_last_error() or 1, "EmptyClipboard failed")
+        h_mem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(payload))
+        if not h_mem:
+            raise OSError(ctypes.get_last_error() or 1, "GlobalAlloc failed")
+        ptr = kernel32.GlobalLock(h_mem)
+        if not ptr:
+            raise OSError(ctypes.get_last_error() or 1, "GlobalLock failed")
+        try:
+            ctypes.memmove(ptr, payload, len(payload))
+        finally:
+            kernel32.GlobalUnlock(h_mem)
+        if not user32.SetClipboardData(CF_UNICODETEXT, h_mem):
+            raise OSError(ctypes.get_last_error() or 1, "SetClipboardData failed")
+        h_mem = None  # Windows now owns the global memory handle.
+    finally:
+        if h_mem:
+            kernel32.GlobalFree(h_mem)
+        user32.CloseClipboard()
+
+
+def _find_start_menu_shortcut(name: str) -> Path | None:
+    needle = name.strip().lower()
+    if not needle:
+        return None
+    roots = [
+        Path(os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu\Programs")),
+        Path(os.path.expandvars(r"%ProgramData%\Microsoft\Windows\Start Menu\Programs")),
+    ]
+    partial: Path | None = None
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for lnk in root.rglob("*.lnk"):
+            stem = lnk.stem.lower()
+            if stem == needle:
+                return lnk
+            if partial is None and needle in stem:
+                partial = lnk
+    return partial
+
+
+def _launch_candidate(candidate: str) -> str | None:
+    expanded = os.path.expandvars(os.path.expanduser(candidate))
+    if os.path.exists(expanded):
+        os.startfile(expanded)
+        return Path(expanded).stem
+    found = shutil.which(expanded)
+    if found:
+        subprocess.Popen([found], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return Path(found).stem
+    shortcut = _find_start_menu_shortcut(candidate)
+    if shortcut is not None:
+        os.startfile(str(shortcut))
+        return shortcut.stem
+    return None
+
+
+def open_windows(target: str) -> str:
+    """Open a URL, file/folder path, or Windows application by name."""
+    raw = target.strip()
+    if not raw:
+        raise ValueError("open needs an app, folder or link")
+    if re.match(r"^(?:https?://|mailto:)", raw, re.I):
+        os.startfile(raw)
+        return raw
+    expanded = os.path.expandvars(os.path.expanduser(raw))
+    if os.path.exists(expanded):
+        os.startfile(expanded)
+        return Path(expanded).name or expanded
+    for candidate in _APP_ALIASES.get(raw.lower(), ()):
+        if launched := _launch_candidate(candidate):
+            return launched
+    if launched := _launch_candidate(raw):
+        return launched
+    if not raw.lower().endswith(".exe"):
+        if launched := _launch_candidate(f"{raw}.exe"):
+            return launched
+    raise FileNotFoundError(f"could not find app or path: {raw}")

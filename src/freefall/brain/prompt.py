@@ -31,11 +31,13 @@ def plain_note(text: str) -> str:
 _MAC_SHORTCUTS = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps.
 - Use app menus by keyboard, never by clicking the menu bar (in drive mode that click is refused): press the item's shortcut (cmd+o, cmd+s, cmd+,), or press cmd+shift+/ to search the Help menu, type the item name, then press down and return."""
 # Off macOS the shortcut key is ctrl; `cmd` (alias win) is the Windows or Super key.
-_WINDOWS_SHORTCUTS = """- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
+_WINDOWS_SHORTCUTS = """- To open an app or URL, use open "App Name" (e.g. open "VS Code", open "Notepad", open "WhatsApp", open "Telegram") followed by wait 1500, or press win, type the app name, and press return.
+- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab, alt+tab to switch apps, and alt+f4 to close the focused app window.
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Windows key: press it alone, never in a shortcut.
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
-- In type "...", write each backslash of a path twice: type "C:\\\\Temp\\\\new.txt". A single \\n is a new line and \\t a tab.
+- In type "..." and paste "...", write each backslash of a path twice: type "C:\\\\Temp\\\\new.txt". A single \\n is a new line, \\t a tab, and \\" a double quote.
+- For coding or multi-line text tasks (e.g. opening VS Code and writing a Java/Python/C++ program): open the editor, press ctrl+n for a new file (and optionally ctrl+s to save with the right extension such as StarPattern.java), then use paste "..." with the complete code instead of type "..." so editor auto-closing brackets and auto-indent do not corrupt the code.
 - Shift+Delete deletes files permanently and asks for confirmation. Never use destructive cmd or PowerShell commands."""
 _LINUX_SHORTCUTS = """- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Super key: press it alone, never in a shortcut.
@@ -54,6 +56,8 @@ double X Y
 drag X1 Y1 X2 Y2
 scroll X Y DX DY          (DY > 0 scrolls down by about DY pixels)
 type "text"               (types into the focused field; \\n for newline)
+paste "text"              (pastes text via clipboard; best for multi-line code in editors like VS Code)
+open "Name"               (open an app, folder, or URL on Windows, e.g. open "VS Code")
 press KEY[+KEY]           (e.g. press {modifier}+l, press return, press {modifier}+shift+t)
 hold KEY | release KEY    (modifiers only, release what you hold)
 hold mouse [left|right|middle] | release mouse   (press or release a button at the pointer; move while held drags)

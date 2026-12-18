@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Callable
@@ -14,7 +15,7 @@ from ..types import Frame
 from .events import HeldState, OSEvent, plan_events, release_all
 from .mapping import Mapping
 
-INPUT_VERBS = {"move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait"}
+INPUT_VERBS = {"move", "click", "double", "drag", "scroll", "type", "paste", "press", "hold", "release", "wait"}
 
 
 def type_refusal(n: int, limit: int) -> str | None:
@@ -61,15 +62,42 @@ class Executor:
             res.error = "element commands need a client with an element table"
             return res
         if cmd.verb == "open" and self.live:
+            if sys.platform == "win32":
+                from .windows import open_windows
+
+                try:
+                    res.opened_app = await asyncio.to_thread(open_windows, cmd.args["text"])
+                except Exception as exc:
+                    res.error = str(exc)
+                    return res
+                res.posted_t = self.clock.now()
+                res.injected = True
+                return res
             # Opening apps and folders is done by the Freefall app client.
             res.error = "open needs the Freefall app client"
             return res
         if cmd.verb == "copy" and self.live:
+            # Opening apps and folders is done by the Freefall app client.
             res.error = "copy needs the Freefall app client"
             return res
         if cmd.verb not in INPUT_VERBS:
             res.posted_t = self.clock.now()
             return res
+        if cmd.verb == "paste":
+            if sys.platform != "win32":
+                res.error = "paste is only supported on Windows"
+                return res
+            if self.live:
+                from .windows import set_clipboard_text
+
+                try:
+                    await asyncio.to_thread(set_clipboard_text, cmd.args["text"])
+                except Exception as exc:
+                    res.error = str(exc)
+                    return res
+            cmd_to_plan = Command("press", {"keys": ["control", "v"]}, "press control+v", cmd.index)
+        else:
+            cmd_to_plan = cmd
         limit = getattr(self.backend, "max_type_chars", None)
         if cmd.verb == "type" and limit is not None:
             # A backend that types one character at a time (Windows, public
@@ -81,7 +109,7 @@ class Executor:
                 return res
         try:
             mapping = Mapping.for_frame(frame) if frame is not None else None
-            res.events = plan_events(cmd, mapping, deepcopy(self.held))
+            res.events = plan_events(cmd_to_plan, mapping, deepcopy(self.held))
         except Exception as exc:
             res.error = str(exc)
             return res
