@@ -1,0 +1,4 @@
+# Reviewed false positives: dummy test key "AIzaTestKey123456" in unit tests
+1c4533ca6331aa7ee4abd001a92ce7cfb76c6687:tests/test_gemini_fallback_and_429.py:generic-api-key:23
+1c4533ca6331aa7ee4abd001a92ce7cfb76c6687:tests/test_gemini_fallback_and_429.py:generic-api-key:34
+1c4533ca6331aa7ee4abd001a92ce7cfb76c6687:tests/test_gemini_fallback_and_429.py:generic-api-key:66
