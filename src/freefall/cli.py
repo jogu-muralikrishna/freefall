@@ -1197,11 +1197,9 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     # Cloud Gemini STT hits RPM rate limits (HTTP 429) if partial transcripts are
     # sent every second while speaking; transcribe once per utterance unless the
     # user explicitly configured partial_every_s.
-    partial_every_s = (
-        -1.0
-        if split_spec(cfg.stt)[0] == "gemini" and "partial_every_s" not in cfg.named
-        else cfg.partial_every_s
-    )
+    partial_every_s = cfg.partial_every_s
+    if split_spec(cfg.stt)[0] == "gemini" and "partial_every_s" not in cfg.named:
+        partial_every_s = -1.0
     pipe = VoicePipeline(
         stt,
         decider,

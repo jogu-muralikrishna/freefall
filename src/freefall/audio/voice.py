@@ -119,11 +119,7 @@ class VoicePipeline:
         vad: EnergyVAD | None = None
         last_partial = 0.0
         rate_limited_until = 0.0
-        partials_enabled = (
-            self.partial_every_s is not None
-            and self.partial_every_s >= 0
-            and not math.isinf(self.partial_every_s)
-        )
+        partials_enabled = self.partial_every_s is not None and 0 <= self.partial_every_s < math.inf
         self.had_final_decision_failure = False
         self._fired = False
         pending: asyncio.Task | None = None
