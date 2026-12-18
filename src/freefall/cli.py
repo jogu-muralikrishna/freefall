@@ -161,6 +161,32 @@ def _vendor_has_key(cfg: Config, spec: str) -> bool:
     return key_vendor is None or cfg.api_key(key_vendor) is not None
 
 
+_STT_ALTERNATIVES = (
+    ("gemini", "gemini:gemini-3.1-flash-lite"),
+    ("openai", "openai:gpt-4o-mini-transcribe"),
+    ("groq", "groq:whisper-large-v3-turbo"),
+    ("deepseek", "deepseek:asr"),
+)
+
+
+def _available_provider_hint(cfg: Config) -> str:
+    """Suggest a --provider flag when another vendor's API key is already set."""
+    for vendor, model in DEFAULT_PING_MODELS.items():
+        if cfg.api_key(vendor) is not None:
+            env = KEY_ENV_FOR.get(vendor, vendor)
+            return f"; pass --provider {model} (using your {env})"
+    return " (or pass --provider fake:demo for an offline dry-run)"
+
+
+def _available_stt_hint(cfg: Config) -> str:
+    """Suggest --stt options (including Gemini when GEMINI_API_KEY is set, or local STT)."""
+    for vendor, spec in _STT_ALTERNATIVES:
+        if cfg.api_key(vendor) is not None:
+            env = KEY_ENV_FOR.get(vendor, vendor)
+            return f", pass --stt {spec} (using your {env}), or use local STT (--stt parakeet:v3 or --stt whisper:small)"
+    return ", pick another --stt (e.g. --stt gemini:gemini-3.1-flash-lite or local --stt parakeet:v3)"
+
+
 # ---------------------------------------------------------------------- doctor
 def _perm_checks_windows() -> list[tuple[str, str, str]]:
     """Windows has no TCC-style permission prompts; report what applies."""
@@ -571,7 +597,8 @@ def _model_fixes(
     usable = bool(key_vendors) or bool(local_up)
     if not usable and sys.platform == "win32":
         fixes.append(
-            "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
+            "No model is reachable. Set $env:GEMINI_API_KEY (and pass --provider gemini:gemini-3.1-flash-lite) "
+            "or $env:OPENROUTER_API_KEY in PowerShell, or start Ollama. "
             "For an offline demo run freefall run --provider fake:demo --text hi"
         )
     elif not usable:
@@ -921,6 +948,10 @@ async def _run_async(args, cfg: Config) -> int:
     provider = get_provider(cfg.provider, cfg)
     for note in cfg.kept_local:
         out(f"note: {note}")
+    if not _vendor_has_key(cfg, cfg.provider):
+        key_vendor = _key_vendor(cfg.provider) or split_spec(cfg.provider)[0]
+        env = KEY_ENV_FOR.get(key_vendor, f"{key_vendor} API key")
+        out(f"warning: {cfg.provider} needs {env}, which is not set{_available_provider_hint(cfg)}")
     decider_spec = cfg.decider
     if not _vendor_has_key(cfg, decider_spec):
         out(f"decider {decider_spec}: key missing, using offline 'local' decider")
@@ -1146,9 +1177,10 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         # Listening without a key turns every utterance into a failure that a
         # live microphone never reports: refuse before recording anything.
         vendor = split_spec(stt.name)[0]
+        env = KEY_ENV_FOR.get(vendor, "an API key for " + vendor)
         raise SystemExit(
             f"No key for speech to text {stt.name}, so nothing was recorded. Set "
-            f"{KEY_ENV_FOR.get(vendor, 'an API key for ' + vendor)}, pick another --stt, or run freefall doctor."
+            f"{env}{_available_stt_hint(cfg)}, or run freefall doctor."
         )
     first: asyncio.Future = asyncio.get_running_loop().create_future()
 

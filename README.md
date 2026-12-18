@@ -32,14 +32,21 @@ This repository adds a ready-to-use **Windows Continuous Voice Launcher**, **Flo
 - **[Download Freefall-Windows-Setup-Guide.pdf](https://github.com/jogu-muralikrishna/freefall/raw/main/Freefall-Windows-Setup-Guide.pdf)** — Step-by-step Windows setup, AI agent copy-paste prompt (Antigravity, Gemini, Claude Code, Codex, Cursor), Windows Microphone settings guide, and fixes for every common error.
 
 ### Quick Start on Windows (PowerShell)
+Requires **Python 3.12+** (older Python 3.8 environments fail with a `SyntaxError` in `cli.py`).
 ```powershell
-git clone https://github.com/jogu-muralikrishna/freefall.git
-cd freefall
+git clone https://github.com/jogu-muralikrishna/freefall.git C:\Users\aravi\freefall
+cd C:\Users\aravi\freefall
 python -m venv .venv
-.\.venv\Scripts\pip.exe install -e ".[voice]"
+.\.venv\Scripts\python.exe -m pip install --upgrade pip setuptools wheel
+.\.venv\Scripts\python.exe -m pip install -e ".[voice]"
 setx GEMINI_API_KEY "your-gemini-api-key"
+$env:GEMINI_API_KEY = "your-gemini-api-key"
+.\.venv\Scripts\freefall.exe doctor
+.\.venv\Scripts\freefall.exe run --provider gemini:gemini-3.1-flash-lite --dry-run --text "Open Notepad"
+.\.venv\Scripts\freefall.exe run --provider gemini:gemini-3.1-flash-lite --stt gemini:gemini-3.1-flash-lite --dry-run --voice
 .\Create-Desktop-Shortcut.ps1
 ```
+> **Note on `--provider` and `--stt`:** Even when `GEMINI_API_KEY` is set, `freefall run` defaults to `openrouter:anthropic/claude-haiku-5.5` and `--voice` defaults to `openai:gpt-4o-mini-transcribe` unless you pass explicit `--provider` and `--stt` flags (or install `.[voice,local-stt]` on Python 3.12–3.13 for offline `--stt parakeet:v3` / `--stt whisper:small`). If recreating `.venv` fails with `PermissionError` on `pythonw.exe`, stop any running `pythonw.exe` / `mic_overlay.py` process first. Press **Esc twice** to stop a task.
 
 ### What's Included for Windows
 - **`Freefall-Voice.bat`** — Continuous voice loop using `gemini:gemini-3.5-flash-lite` for fast voice + screen actions (press **Esc twice** or **Ctrl+C** to stop).

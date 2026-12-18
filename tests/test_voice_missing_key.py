@@ -53,3 +53,24 @@ def test_voice_without_a_key_refuses_before_recording(no_keys, monkeypatch):
         asyncio.run(_voice_start(args, cfg, None, SimpleNamespace(), lambda _: None))
     msg = str(exc.value)
     assert "GEMINI_API_KEY" in msg and "nothing was recorded" in msg
+
+
+def test_voice_missing_key_suggests_gemini_stt_when_gemini_key_present(no_keys, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-gemini-key-1234")
+    args = SimpleNamespace(voice=True, voice_file=None)
+    cfg = Config(stt="openai:gpt-4o-mini-transcribe")
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(_voice_start(args, cfg, None, SimpleNamespace(), lambda _: None))
+    msg = str(exc.value)
+    assert "OPENAI_API_KEY" in msg
+    assert "--stt gemini:gemini-3.1-flash-lite" in msg
+    assert "parakeet:v3" in msg
+
+
+def test_available_provider_hint_suggests_gemini_when_key_present(no_keys, monkeypatch):
+    from freefall.cli import _available_provider_hint
+
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-gemini-key-1234")
+    hint = _available_provider_hint(Config())
+    assert "--provider gemini:gemini-3.1-flash-lite" in hint
+    assert "GEMINI_API_KEY" in hint

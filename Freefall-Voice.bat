@@ -28,9 +28,13 @@ echo Press Esc twice to stop a task, or Ctrl+C in this window to exit.
 set /p confirm="Type 'live' to start continuous voice mode: "
 if /i not "%confirm%"=="live" exit /b 0
 
+:: Clean up any stale overlay process before starting
+if exist "%~dp0.mic_active" del /f /q "%~dp0.mic_active"
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name = 'pythonw.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*mic_overlay.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+
 if "%SHOW_MIC_BADGE%"=="1" (
-    echo active > .mic_active
-    start "" ".venv\Scripts\pythonw.exe" mic_overlay.py ".mic_active"
+    echo active > "%~dp0.mic_active"
+    start "" ".venv\Scripts\pythonw.exe" "%~dp0mic_overlay.py" "%~dp0.mic_active"
 )
 
 :loop
