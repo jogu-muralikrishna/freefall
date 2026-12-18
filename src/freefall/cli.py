@@ -183,7 +183,9 @@ def _available_stt_hint(cfg: Config) -> str:
     for vendor, spec in _STT_ALTERNATIVES:
         if cfg.api_key(vendor) is not None:
             env = KEY_ENV_FOR.get(vendor, vendor)
-            return f", pass --stt {spec} (using your {env}), or use local STT (--stt parakeet:v3 or --stt whisper:small)"
+            return (
+                f", pass --stt {spec} (using your {env}), or use local STT (--stt parakeet:v3 or --stt whisper:small)"
+            )
     return ", pick another --stt (e.g. --stt gemini:gemini-3.1-flash-lite or local --stt parakeet:v3)"
 
 
