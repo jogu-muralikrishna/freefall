@@ -30,9 +30,12 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 # Works with both layouts: engine in .\engine (old) or engine at the repo root (new).
 ENGINE = os.path.join(BASE, "engine") if os.path.isfile(os.path.join(BASE, "engine", "pyproject.toml")) else BASE
 
-MODEL = os.environ.get("FREEFALL_MODEL", "gemini-3.5-flash").strip()
-STT = os.environ.get("FREEFALL_STT_MODEL", "").strip() or MODEL
 FALLBACK = os.environ.get("FREEFALL_FALLBACK_MODEL", "gemini-3.1-flash-lite").strip()
+MODEL = os.environ.get("FREEFALL_MODEL", FALLBACK).strip()  # normal work: fast and light
+HEAVY = os.environ.get("FREEFALL_HEAVY_MODEL", "gemini-3.5-flash").strip()  # heavy projects: used directly
+STT = os.environ.get("FREEFALL_STT_MODEL", "").strip() or FALLBACK
+LANG = os.environ.get("FREEFALL_LANG", "").strip()  # e.g. te for Telugu, hi for Hindi; empty = auto
+NAME = os.environ.get("FREEFALL_WAKE_NAME", "krishna").strip().title() or "Krishna"
 
 QUOTA = re.compile(
     r"HTTP 429|status[ :=]+429|\b429 (?:Too|Client)|RESOURCE_EXHAUSTED|exceeded your current quota|quota exceeded|rate.?limit(?:ed| exceeded)|too many requests",
@@ -133,6 +136,9 @@ def run_once(main_model, stt_model):
         "--no-confirm",
         "--voice",
     ]
+    if LANG:
+        cmd += ["--stt-language", LANG]
+    control = None
     env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", FORCE_COLOR="1")
     tail = deque(maxlen=15)
     hinted = set()
@@ -152,6 +158,9 @@ def run_once(main_model, stt_model):
             sys.stdout.write(line)
             sys.stdout.flush()
             tail.append(line)
+            mc = re.search(r"\[\[CONTROL:(\w+)\]\]", line)
+            if mc:
+                control = mc.group(1)
             m = APPFAIL.search(re.sub(r"\x1b\[[0-9;]*m", "", line))
             if m:
                 name = m.group(1).strip().strip("\"'.")
@@ -162,7 +171,20 @@ def run_once(main_model, stt_model):
     except KeyboardInterrupt:
         proc.terminate()
         raise
-    return proc.returncode, "\n".join(tail)
+    return proc.returncode, "\n".join(tail), control
+
+
+def tts(text):
+    """Say something out loud with the engine's voice (girl voice by default). Never raises."""
+    try:
+        src = os.path.join(ENGINE, "src")
+        if os.path.isdir(src) and src not in sys.path:
+            sys.path.insert(0, src)
+        from freefall.audio.speak import speak_text
+
+        speak_text(text)
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------- "could not find app" help
@@ -434,18 +456,68 @@ def main():
     if stale:
         say("Note: an older key was left in this window. Using the key you saved with setx.")
 
-    main_model, stt_model = MODEL, STT
+    argv = sys.argv[1:]
+    main_model, stt_model = (HEAVY if "--heavy" in argv else MODEL), STT
     minute_hits = 0
-    main_model, stt_model, fatal = pick_model(main_model, stt_model)
-    if fatal:
-        return 2
+    if main_model not in (FALLBACK, HEAVY):  # a custom model: test it first. Normal and heavy start directly.
+        main_model, stt_model, fatal = pick_model(main_model, stt_model)
+        if fatal:
+            return 2
     say(f"Model: {main_model}   Speech-to-text: {stt_model}   Fallback: {FALLBACK}")
-
+    say(f"Say: 'Hey {NAME}' wake | 'stop listening' sleep | 'switch to live mode' | 'switch to action mode' | 'heavy mode' | 'normal mode'")
+    wake_on = "--no-wake" not in argv and os.environ.get("FREEFALL_WAKE", "1") != "0"
+    mode = "live" if "--live-chat" in argv else "action"
+    awake = not wake_on
     while True:
-        say()
-        say("[Listening for your next voice command...]")
-        code, tail = run_once(main_model, stt_model)
+        if not awake:
+            say()
+            say(f"[Sleeping. Say 'Hey {NAME}' to wake me. Ctrl+C to quit.]")
+            import wake
 
+            if wake.wait_for_wake(say) is None:
+                say("  Staying awake (wake name unavailable on this PC).")
+                wake_on = False
+            else:
+                tts(f"Yes, I am listening.")
+            awake = True
+        if mode == "live":
+            import live_chat
+
+            ctl = live_chat.run(main_model, tts)
+            code, tail = 0, ""
+        else:
+            say()
+            say("[Listening for your next voice command...]")
+            code, tail, ctl = run_once(main_model, stt_model)
+        if ctl:
+            if ctl == "stop":
+                if wake_on:
+                    awake = False
+                    tts(f"Okay, going to sleep. Say hey {NAME} when you need me.")
+                else:
+                    tts("Stopped listening. Goodbye.")
+                    return 0
+            elif ctl == "live":
+                mode = "live"
+            elif ctl == "action":
+                mode = "action"
+                say("[Action mode: I control the computer again.]")
+                tts("Action mode.")
+            elif ctl == "heavy":
+                main_model = HEAVY
+                minute_hits = 0
+                say(f"[Heavy mode: using {HEAVY}]")
+                if mode == "action":
+                    tts("Heavy mode on.")
+            elif ctl == "normal":
+                main_model = MODEL
+                minute_hits = 0
+                say(f"[Normal mode: using {MODEL}]")
+                if mode == "action":
+                    tts("Normal mode on.")
+            elif ctl == "exit":
+                return 0
+            continue
         if re.search(r"voice input unavailable|needs the voice extra", tail, re.I):
             box(
                 "MICROPHONE SUPPORT NOT INSTALLED",
