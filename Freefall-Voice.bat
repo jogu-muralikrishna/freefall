@@ -8,22 +8,19 @@ set SHOW_MIC_BADGE=1
 set FREEFALL_MODEL=gemini-3.5-flash
 set FREEFALL_FALLBACK_MODEL=gemini-3.1-flash-lite
 :: Optional: set FREEFALL_STT_MODEL=gemini-3.1-flash-lite to save quota on speech-to-text (default = same as main model)
+:: If gemini-3.5-flash is slow for your key, the launcher tests it for up to 10 seconds, switches to the fallback model
+:: by itself, and remembers that for 2 hours. To skip the test on this PC, use: set FREEFALL_MODEL=gemini-3.1-flash-lite
 
-if "%GEMINI_API_KEY%"=="" (
-    echo GEMINI_API_KEY is not saved in your Windows environment yet.
-    echo Get a free key at: https://aistudio.google.com/
-    echo Then run this once in PowerShell and reopen this launcher:
-    echo   setx GEMINI_API_KEY "your-key-here"
-    echo.
-    pause
-    exit /b 1
-)
+:: The API key is checked by freefall_run.py. It reads the key you saved with setx straight from Windows,
+:: so a shortcut started before you saved the key (or an old window) no longer says "key missing" by mistake.
+
 
 set "VENV=%~dp0.venv"
 if exist "%~dp0engine\.venv\Scripts\python.exe" set "VENV=%~dp0engine\.venv"
 
 if not exist "%VENV%\Scripts\python.exe" (
     echo Engine not installed yet. Run these in PowerShell from the repo folder first:
+    echo   py install 3.12        ^(only if "py -3.12" says Python 3.12 is not installed^)
     echo   py -3.12 -m venv .venv
     echo   .\.venv\Scripts\python.exe -m pip install -e ".[voice]"
     echo.
