@@ -5,7 +5,8 @@ cd /d "%~dp0"
 set SHOW_MIC_BADGE=1
 
 :: Models (change here if you like). Main = fast Gemini 3.5 Flash. Fallback is used automatically when the daily limit of your key runs out.
-set FREEFALL_MODEL=gemini-3.5-flash
+set FREEFALL_MODEL=gemini-3.1-flash-lite
+set FREEFALL_HEAVY_MODEL=gemini-3.5-flash
 set FREEFALL_FALLBACK_MODEL=gemini-3.1-flash-lite
 :: Optional: set FREEFALL_STT_MODEL=gemini-3.1-flash-lite to save quota on speech-to-text (default = same as main model)
 :: If gemini-3.5-flash is slow for your key, the launcher tests it for up to 10 seconds, switches to the fallback model
