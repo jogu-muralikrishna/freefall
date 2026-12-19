@@ -6,10 +6,10 @@
                                -> scroll X Y 0 DY   (a page is 85% of the frame height)
     next tab | previous tab    -> press control+tab | press control+shift+tab
     zoom in | zoom out         -> press cmd+= | press cmd+-   (ctrl on Windows and Linux)
-    find | open the find bar | go back | go forward | reload | new tab | undo
-    (and Spanish: buscar en esta página, atrás, adelante, recargar, nueva pestaña, deshacer)
-                               -> press cmd+f | cmd+[ | cmd+] | cmd+r | cmd+t | cmd+z
-                                  (ctrl+f, alt+left, alt+right, ctrl+r, ctrl+t, ctrl+z off macOS)
+    find | open the find bar | go back | go forward | reload | new tab | close tab | undo
+    (and Spanish: buscar en esta página, atrás, adelante, recargar, nueva pestaña, cerrar pestaña, deshacer)
+                               -> press cmd+f | cmd+[ | cmd+] | cmd+r | cmd+t | cmd+w | cmd+z
+                                  (ctrl+f, alt+left, alt+right, ctrl+r, ctrl+t, ctrl+w, ctrl+z off macOS)
                                   all but undo only in a known browser (is_browser)
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
@@ -89,15 +89,23 @@ _SHORTCUT_PHRASES = {
         r"|(?:recarga|recargar|actualiza|actualizar)(?:\s+(?:la|esta)\s+p[aá]gina)?"
     ),
     "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
+    # "close the tab" / "close this tab" / "close current tab"; exact phrasing only, so
+    # "close the tab with Gmail" or "close all tabs" still go to the model.
+    "close_tab": (
+        r"(?:close|shut)\s+(?:(?:the|this|that|my)\s+)?(?:current\s+|active\s+|open\s+)?tab"
+        r"|(?:close|shut)\s+(?:it|this|that)\s+tab"
+        r"|(?:cierra|cerrar)\s+(?:la\s+|esta\s+)?(?:pesta[nñ]a|pesta[nñ]a\s+actual)"
+    ),
     "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
 }
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
 # These keys mean something else outside a browser: cmd+r is Run in Xcode and
 # Reply in Mail, cmd+[ outdents in code editors, cmd+t opens the Fonts panel
-# in Mail, cmd+f finds in the source, not on a page. They run locally only
+# in Mail, cmd+f finds in the source, not on a page, and ctrl/cmd+w closes a
+# document or window in Word, Explorer and editors. They run locally only
 # when the app input goes to is a known browser; anywhere else (or when the
 # brain does not know the app) the phrase goes to the model. Undo is global.
-BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab"})
+BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab", "close_tab"})
 # Browser app names as the clients report them (macOS localizedName, the
 # Windows and Linux target's name), lowercased, without ".exe".
 _BROWSER_NAMES = frozenset(
@@ -150,7 +158,7 @@ def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
         return ("cmd", "[") if mac else ("alt", "left")
     if name == "forward":
         return ("cmd", "]") if mac else ("alt", "right")
-    key = {"find": "f", "reload": "r", "new_tab": "t", "undo": "z"}[name]
+    key = {"find": "f", "reload": "r", "new_tab": "t", "close_tab": "w", "undo": "z"}[name]
     return ("cmd" if mac else "control", key)
 
 
@@ -176,6 +184,7 @@ class Intent:
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
+    shortcut: str = ""  # press: the phrase name from _SHORTCUT_PHRASES, when it came from one
 
 
 def _quoted(s: str) -> str | None:
@@ -202,7 +211,7 @@ def match(
     `platform` (session.create; None: the brain's own OS): zoom uses ctrl off macOS.
     `app` is the app input goes to (the target app, else the frontmost app
     the client reports; None: unknown). Find, back, forward, reload and new
-    tab match only when it is a known browser (BROWSER_ONLY).
+    tab and close tab match only when it is a known browser (BROWSER_ONLY).
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
@@ -259,7 +268,7 @@ def match(
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.
                 return None
-            return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
+            return Intent("press", keys=_shortcut_keys(m.lastgroup, platform), shortcut=m.lastgroup)
 
     if verb == "type" and rest:
         q = _quoted(rest)
