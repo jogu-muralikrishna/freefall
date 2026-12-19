@@ -14,7 +14,8 @@ import time
 from collections import deque
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-ENGINE = os.path.join(BASE, "engine")
+# Works with both layouts: engine in .\engine (old) or engine at the repo root (new).
+ENGINE = os.path.join(BASE, "engine") if os.path.isfile(os.path.join(BASE, "engine", "pyproject.toml")) else BASE
 
 MODEL = os.environ.get("FREEFALL_MODEL", "gemini-3.5-flash").strip()
 STT = os.environ.get("FREEFALL_STT_MODEL", "").strip() or MODEL
