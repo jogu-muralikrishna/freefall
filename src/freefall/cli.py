@@ -1266,8 +1266,33 @@ async def _run_async(args, cfg: Config) -> int:
     print(f"log: {tele.path}")
     tele.close()
     tasks.close()
+    if args.voice:
+        if reply := _spoken_reply(result, brain):
+            from .audio.speak import speak_text
+
+            await asyncio.to_thread(speak_text, reply)
     ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
     return 0 if result.status in ok else 1
+
+
+def _spoken_reply(result, brain) -> str:
+    """Choose a concise spoken response for --voice mode from say/answer or done summary."""
+    said = [s.strip() for s in getattr(brain, "said", ()) if isinstance(s, str) and s.strip()]
+    if said:
+        return ". ".join(s.rstrip(".") for s in said) + "."
+    opened = getattr(brain, "_opened", None)
+    summary = (result.summary or "").strip()
+    if result.status == "done":
+        if summary and summary.lower() != "done":
+            return summary
+        if opened:
+            return f"Okay, {opened} is opened."
+        return "Done."
+    if summary:
+        return summary
+    if result.error:
+        return result.error
+    return ""
 
 
 async def _voice_start(args, cfg: Config, decider, brain, out):
