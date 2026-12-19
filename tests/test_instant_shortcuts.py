@@ -19,6 +19,7 @@ MAC = {
     "forward": ("cmd", "]"),
     "reload": ("cmd", "r"),
     "new_tab": ("cmd", "t"),
+    "close_tab": ("cmd", "w"),
     "undo": ("cmd", "z"),
 }
 OTHER = {
@@ -27,6 +28,7 @@ OTHER = {
     "forward": ("alt", "right"),
     "reload": ("control", "r"),
     "new_tab": ("control", "t"),
+    "close_tab": ("control", "w"),
     "undo": ("control", "z"),
 }
 
@@ -54,6 +56,14 @@ PHRASES = [
     ("open a new tab", "new_tab"),
     ("Nueva pestaña", "new_tab"),
     ("abre una nueva pestana", "new_tab"),
+    ("Close tab", "close_tab"),
+    ("Close tab.", "close_tab"),
+    ("close the tab", "close_tab"),
+    ("Close this tab.", "close_tab"),
+    ("close current tab please", "close_tab"),
+    ("close that tab", "close_tab"),
+    ("Cierra la pestaña", "close_tab"),
+    ("cerrar pestana", "close_tab"),
     ("undo", "undo"),
     ("Undo that, please", "undo"),
     ("Deshacer", "undo"),
@@ -86,6 +96,10 @@ def test_shortcut_phrases_map_to_one_chord_per_platform(text, name):
         "forward this to Anna",
         "reload the app",
         "new tab with gmail",
+        "close all tabs",  # many tabs: the model decides
+        "close the tab with Gmail",
+        "close the tab and open YouTube",
+        "close tabs",
         '"undo"',  # quoted: words to act on, never a shortcut
         "search 'this page'",
         "“go back”",
@@ -186,3 +200,35 @@ def test_typed_text_is_not_normalised(body):
         got = instant.match(text, platform="macos", app="Safari")
         assert got is not None and got.kind == "type", text
         assert got.text == body, (text, got.text)
+
+
+@pytest.mark.parametrize("platform", ["macos", "windows"])
+def test_spoken_close_tab_does_not_ask_again_but_a_models_close_chord_does(monkeypatch, platform):
+    """ "Close tab" said in a browser is the user's own request for exactly that
+    chord. The same chord from a model still asks, and so does any longer one."""
+    as_brain_host(monkeypatch, platform)
+    intent = instant.match("close tab", platform=platform, app="chrome.exe")
+    assert intent is not None and intent.shortcut == "close_tab"
+    line = instant.plan(intent, 640, 400)
+    assert line == ["press cmd+w" if platform == "macos" else "press control+w"]
+    cmd = parse_line(line[0], width=640, height=400)
+
+    for confirmations in (True, False):
+        gate = SafetyGate(platform=platform, confirmations=confirmations)
+        if confirmations:
+            assert asyncio.run(gate.check(cmd)).action == "confirm"  # a model's line asks
+        assert gate.closes(cmd) is not None  # and it asks even with confirmations off
+        gate.spoken_close = True
+        assert asyncio.run(gate.check(cmd)).action == "allow"
+        assert gate.closes(cmd) is None
+        longer = parse_line(
+            "press " + ("cmd+option+w" if platform == "macos" else "control+shift+w"), width=640, height=400
+        )
+        if confirmations:
+            assert asyncio.run(gate.check(longer)).action == "confirm"  # more than the one chord still asks
+        assert gate.closes(longer) is not None
+
+
+def test_close_tab_outside_a_browser_goes_to_the_model():
+    assert instant.match("close tab", platform="windows", app="WINWORD.EXE") is None
+    assert instant.match("close tab", platform="windows", app=None) is None

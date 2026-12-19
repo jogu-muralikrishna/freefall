@@ -1644,6 +1644,7 @@ class SafetyGate:
         self.live = live
         self.confirmations = confirmations
         self.held: set[str] = set()
+        self.spoken_close: bool = False
         # Typed since the last Return (TYPED_LINE_CAP); updated in finalize.
         # The server gives every gate of a session the session's record.
         self.line = TypedLine()
@@ -1713,11 +1714,16 @@ class SafetyGate:
     def mouse_held(self, held: Iterable[str] = ()) -> bool:
         return "mouse" in set(held) | self.held
 
+    def _is_spoken_close(self, keys: set[str]) -> bool:
+        if not self.spoken_close:
+            return False
+        return keys == ({"cmd", "w"} if self.platform == "macos" else {"control", "w"})
+
     def _combo(self, keys: set[str]) -> Verdict | None:
         combo = "+".join(sorted(keys))
         if any(c <= keys for c in self.confirm_combos):
             return Verdict("confirm", f"deletes: {combo}")
-        if any(c <= keys for c in self.close_combos):
+        if any(c <= keys for c in self.close_combos) and not self._is_spoken_close(keys):
             return Verdict("confirm", f"{CLOSE_REASON}: {combo}")
         if any(c <= keys for c in self.send_combos):
             return Verdict("confirm", f"sends: {combo}")
@@ -2019,6 +2025,10 @@ class SafetyGate:
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
         if v.action == "confirm" and not self.confirmations:
+            closes = self.closes(cmd)
+            if closes:
+                # Quit and close shortcuts ask even with confirmations off.
+                return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
 
@@ -2064,7 +2074,7 @@ class SafetyGate:
         names the line first, and cmd+delete+q still quits."""
         keys = self.keys_down(cmd)
         if keys and (cmd.verb == "press" or not cmd.args.get("modifier") or keys - MODIFIER_KEYS):
-            if any(c <= keys for c in self.close_combos):
+            if any(c <= keys for c in self.close_combos) and not self._is_spoken_close(keys):
                 return f"{CLOSE_REASON}: {'+'.join(sorted(keys))}"
         if cmd.verb in TEXT_VERBS:
             held = self.held_keys()

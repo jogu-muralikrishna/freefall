@@ -34,16 +34,19 @@ MODEL = os.environ.get("FREEFALL_MODEL", "gemini-3.5-flash").strip()
 STT = os.environ.get("FREEFALL_STT_MODEL", "").strip() or MODEL
 FALLBACK = os.environ.get("FREEFALL_FALLBACK_MODEL", "gemini-3.1-flash-lite").strip()
 
-QUOTA = re.compile(r"HTTP 429|status[ :=]+429|\b429 (?:Too|Client)|RESOURCE_EXHAUSTED|exceeded your current quota|quota exceeded|rate.?limit(?:ed| exceeded)|too many requests", re.I)
+QUOTA = re.compile(
+    r"HTTP 429|status[ :=]+429|\b429 (?:Too|Client)|RESOURCE_EXHAUSTED|exceeded your current quota|quota exceeded|rate.?limit(?:ed| exceeded)|too many requests",
+    re.I,
+)
 BADKEY = re.compile(r"API key not valid|API_KEY_INVALID|API key expired|HTTP 40[13]|status[ :=]+40[13]", re.I)
 NOMODEL = re.compile(r"HTTP 404|status[ :=]+404|is not found for API|not supported for generateContent", re.I)
 DAILY = re.compile(r"per.?day|daily|PerDayPer", re.I)
-DELAY = re.compile(r'retry(?:Delay)?\D{0,12}?(\d+(?:\.\d+)?)\s*s', re.I)
+DELAY = re.compile(r"retry(?:Delay)?\D{0,12}?(\d+(?:\.\d+)?)\s*s", re.I)
 APPFAIL = re.compile(r"could not find app or path:\s*(.+?)\s*$", re.I)
 API_BASE = os.environ.get("FREEFALL_API_BASE", "https://generativelanguage.googleapis.com/v1beta/models")
-SLOW_MS = 6000          # a model slower than this is not good for live voice
-PREFLIGHT_SECS = 10     # give up waiting after this long
-CACHE_TTL = 2 * 3600    # remember "main model was slow" for 2 hours
+SLOW_MS = 6000  # a model slower than this is not good for live voice
+PREFLIGHT_SECS = 10  # give up waiting after this long
+CACHE_TTL = 2 * 3600  # remember "main model was slow" for 2 hours
 
 
 def say(msg=""):
@@ -62,6 +65,7 @@ def box(title, lines):
 
 # ---------------------------------------------------------------- API key
 
+
 def load_key():
     """Return the key to use. On Windows the key saved with setx wins over a stale
     value left in an old PowerShell window. Spaces and quotes are trimmed."""
@@ -69,6 +73,7 @@ def load_key():
     if os.name == "nt":
         try:
             import winreg
+
             places = (
                 (winreg.HKEY_CURRENT_USER, "Environment"),
                 (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
@@ -85,7 +90,10 @@ def load_key():
         except Exception:
             pass
     proc = os.environ.get("GEMINI_API_KEY", "")
-    clean = lambda s: s.strip().strip('"').strip("'").strip()
+
+    def clean(s):
+        return s.strip().strip('"').strip("'").strip()
+
     key = clean(saved) or clean(proc)
     stale = bool(clean(saved)) and bool(clean(proc)) and clean(saved) != clean(proc)
     if key:
@@ -107,20 +115,37 @@ def key_problem(key):
 
 # ---------------------------------------------------------------- engine process
 
+
 def run_once(main_model, stt_model):
     cmd = [
-        sys.executable, "-X", "utf8", "-m", "freefall.cli", "run",
-        "--provider", f"gemini:{main_model}",
-        "--stt", f"gemini:{stt_model}",
-        "--live", "--yes-live", "--no-confirm", "--voice",
+        sys.executable,
+        "-X",
+        "utf8",
+        "-m",
+        "freefall.cli",
+        "run",
+        "--provider",
+        f"gemini:{main_model}",
+        "--stt",
+        f"gemini:{stt_model}",
+        "--live",
+        "--yes-live",
+        "--no-confirm",
+        "--voice",
     ]
     env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", FORCE_COLOR="1")
     tail = deque(maxlen=15)
     hinted = set()
     proc = subprocess.Popen(
-        cmd, cwd=ENGINE, env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace", bufsize=1,
+        cmd,
+        cwd=ENGINE,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
     )
     try:
         for line in proc.stdout:
@@ -142,11 +167,17 @@ def run_once(main_model, stt_model):
 
 # ---------------------------------------------------------------- "could not find app" help
 
+
 def _ps(script, extra_env=None, timeout=20):
     env = dict(os.environ, **(extra_env or {}))
     r = subprocess.run(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        env=env,
     )
     return (r.stdout or "").strip()
 
@@ -182,7 +213,7 @@ def find_exe(name):
             if not os.path.isdir(base):
                 continue
             for cur, dirs, files in os.walk(base):
-                if cur[len(base):].count(os.sep) >= 2:
+                if cur[len(base) :].count(os.sep) >= 2:
                     dirs[:] = []
                 for f in files:
                     if f.lower().endswith(".exe") and key in _norm(f[:-4]) and not skip.search(f):
@@ -196,39 +227,55 @@ def app_help(name):
         if os.name != "nt":
             return
         # 1) Windows may list it under a longer name, e.g. "Telegram Desktop".
-        found = _ps('Get-StartApps | Where-Object { $_.Name -like ("*" + $env:FF_NAME + "*") } | '
-                    'Select-Object -First 3 -ExpandProperty Name', {"FF_NAME": name})
+        found = _ps(
+            'Get-StartApps | Where-Object { $_.Name -like ("*" + $env:FF_NAME + "*") } | '
+            "Select-Object -First 3 -ExpandProperty Name",
+            {"FF_NAME": name},
+        )
         names = [n.strip() for n in found.splitlines() if n.strip()]
         if names:
-            box(f"CAN'T OPEN '{name}' BY THAT NAME", [
-                "Windows lists it as: " + ", ".join(names),
-                f'Say it exactly like that, for example: "Open {names[0]}".',
-            ])
+            box(
+                f"CAN'T OPEN '{name}' BY THAT NAME",
+                [
+                    "Windows lists it as: " + ", ".join(names),
+                    f'Say it exactly like that, for example: "Open {names[0]}".',
+                ],
+            )
             return
         # 2) Installed, but not in the Start menu: add a shortcut with the spoken name.
         exe = find_exe(name)
         if exe:
             start = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs")
             lnk = os.path.join(start, name.strip().title() + ".lnk")
-            _ps('$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:FF_LNK);'
-                '$s.TargetPath=$env:FF_EXE;$s.Save()', {"FF_LNK": lnk, "FF_EXE": exe})
+            _ps(
+                "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:FF_LNK);"
+                "$s.TargetPath=$env:FF_EXE;$s.Save()",
+                {"FF_LNK": lnk, "FF_EXE": exe},
+            )
             if os.path.isfile(lnk):
-                box(f"FIXED: ADDED '{name}' TO THE START MENU", [
-                    f"Found it at: {exe}",
-                    f'Now say the command again: "Open {name}".',
-                ])
+                box(
+                    f"FIXED: ADDED '{name}' TO THE START MENU",
+                    [
+                        f"Found it at: {exe}",
+                        f'Now say the command again: "Open {name}".',
+                    ],
+                )
                 return
         # 3) Not installed.
-        box(f"'{name}' IS NOT INSTALLED (or has another name)", [
-            "Install it first, then say the command again.",
-            f"To search: winget search {name}",
-            "Tip: say the app's name exactly as the Start menu shows it.",
-        ])
+        box(
+            f"'{name}' IS NOT INSTALLED (or has another name)",
+            [
+                "Install it first, then say the command again.",
+                f"To search: winget search {name}",
+                "Tip: say the app's name exactly as the Start menu shows it.",
+            ],
+        )
     except Exception:
         pass
 
 
 # ---------------------------------------------------------------- model speed check
+
 
 def _cache_file():
     root = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
@@ -276,10 +323,14 @@ def preflight(model, timeout=PREFLIGHT_SECS):
     """One tiny request before starting: returns (status, detail_ms_or_text)."""
     url = f"{API_BASE}/{model}:generateContent"
     body = json.dumps({"contents": [{"parts": [{"text": "hi"}]}]}).encode()
-    req = urllib.request.Request(url, data=body, headers={
-        "Content-Type": "application/json",
-        "x-goog-api-key": os.environ.get("GEMINI_API_KEY", "").strip(),
-    })
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": os.environ.get("GEMINI_API_KEY", "").strip(),
+        },
+    )
     t0 = time.time()
     try:
         urllib.request.urlopen(req, timeout=timeout).read()
@@ -299,10 +350,13 @@ def pick_model(main_model, stt_model):
     cached = cache_read(main_model)
     if cached:
         mins = max(1, int((CACHE_TTL - (time.time() - cached["time"])) / 60))
-        box("USING THE FASTER BACKUP MODEL", [
-            cached.get("problem", f"{main_model} was slow earlier."),
-            f"Switching to {FALLBACK} (will test {main_model} again in about {mins} min).",
-        ])
+        box(
+            "USING THE FASTER BACKUP MODEL",
+            [
+                cached.get("problem", f"{main_model} was slow earlier."),
+                f"Switching to {FALLBACK} (will test {main_model} again in about {mins} min).",
+            ],
+        )
         return FALLBACK, (FALLBACK if stt_model == MODEL else stt_model), False
 
     say(f"Checking {main_model} speed (up to {PREFLIGHT_SECS} seconds)...")
@@ -316,14 +370,20 @@ def pick_model(main_model, stt_model):
             cache_write(main_model, None)
     elif status == "slow":
         problem = f"{main_model} did not answer within {PREFLIGHT_SECS} seconds."
-    elif BADKEY.search(str(detail)) or status in ("http401", "http403") or (
-            status == "http400" and re.search(r"API key|API_KEY", str(detail), re.I)):
-        box("API KEY PROBLEM", [
-            "Google rejected your key (invalid, expired or no access).",
-            "Make a new one: https://aistudio.google.com/apikey",
-            'Then run: setx GEMINI_API_KEY "new-key"  and reopen this launcher.',
-            "Test it any time with: Check-GeminiKey.ps1",
-        ])
+    elif (
+        BADKEY.search(str(detail))
+        or status in ("http401", "http403")
+        or (status == "http400" and re.search(r"API key|API_KEY", str(detail), re.I))
+    ):
+        box(
+            "API KEY PROBLEM",
+            [
+                "Google rejected your key (invalid, expired or no access).",
+                "Make a new one: https://aistudio.google.com/apikey",
+                'Then run: setx GEMINI_API_KEY "new-key"  and reopen this launcher.',
+                "Test it any time with: Check-GeminiKey.ps1",
+            ],
+        )
         return main_model, stt_model, True
     elif status == "http429":
         problem = f"{main_model} limit is reached right now."
@@ -347,22 +407,29 @@ def countdown(seconds):
 
 # ---------------------------------------------------------------- main loop
 
+
 def main():
     key, stale = load_key()
     if not key:
-        box("GEMINI_API_KEY missing", [
-            "Get a key: https://aistudio.google.com/apikey",
-            'Run once: setx GEMINI_API_KEY "your-real-key"',
-            "Then close PowerShell and reopen this launcher.",
-        ])
+        box(
+            "GEMINI_API_KEY missing",
+            [
+                "Get a key: https://aistudio.google.com/apikey",
+                'Run once: setx GEMINI_API_KEY "your-real-key"',
+                "Then close PowerShell and reopen this launcher.",
+            ],
+        )
         return 2
     bad = key_problem(key)
     if bad:
-        box("YOUR API KEY LOOKS WRONG", [
-            bad,
-            "Make a new one: https://aistudio.google.com/apikey",
-            'Then run: setx GEMINI_API_KEY "your-real-key"  and reopen.',
-        ])
+        box(
+            "YOUR API KEY LOOKS WRONG",
+            [
+                bad,
+                "Make a new one: https://aistudio.google.com/apikey",
+                'Then run: setx GEMINI_API_KEY "your-real-key"  and reopen.',
+            ],
+        )
         return 2
     if stale:
         say("Note: an older key was left in this window. Using the key you saved with setx.")
@@ -380,12 +447,15 @@ def main():
         code, tail = run_once(main_model, stt_model)
 
         if BADKEY.search(tail):
-            box("API KEY PROBLEM", [
-                "Google rejected your key (invalid, expired or no access).",
-                "Make a new one: https://aistudio.google.com/apikey",
-                'Then run: setx GEMINI_API_KEY "new-key"  and reopen.',
-                "Test it any time with: Check-GeminiKey.ps1",
-            ])
+            box(
+                "API KEY PROBLEM",
+                [
+                    "Google rejected your key (invalid, expired or no access).",
+                    "Make a new one: https://aistudio.google.com/apikey",
+                    'Then run: setx GEMINI_API_KEY "new-key"  and reopen.',
+                    "Test it any time with: Check-GeminiKey.ps1",
+                ],
+            )
             return 2
 
         if QUOTA.search(tail):
@@ -394,40 +464,55 @@ def main():
             wait = min(65, max(5, float(m.group(1)))) if m else 30
             if daily:
                 if main_model != FALLBACK:
-                    box("DAILY LIMIT REACHED (AI key)", [
-                        f"{main_model} used up today's free requests.",
-                        f"Switching to {FALLBACK} (separate limit) for this session.",
-                    ])
+                    box(
+                        "DAILY LIMIT REACHED (AI key)",
+                        [
+                            f"{main_model} used up today's free requests.",
+                            f"Switching to {FALLBACK} (separate limit) for this session.",
+                        ],
+                    )
                     main_model = FALLBACK
                     stt_model = FALLBACK if stt_model == MODEL else stt_model
                     minute_hits = 0
                     continue
-                box("DAILY LIMIT REACHED on both models", [
-                    "Free quota is finished for today (resets at midnight Pacific time, about 12:30-1:30 PM IST).",
-                    "Options: wait till tomorrow, use a key from a NEW Google",
-                    "project in AI Studio, or enable billing on the project.",
-                ])
+                box(
+                    "DAILY LIMIT REACHED on both models",
+                    [
+                        "Free quota is finished for today (resets at midnight Pacific time, about 12:30-1:30 PM IST).",
+                        "Options: wait till tomorrow, use a key from a NEW Google",
+                        "project in AI Studio, or enable billing on the project.",
+                    ],
+                )
                 return 3
             minute_hits += 1
             if minute_hits >= 2 and main_model != FALLBACK:
-                box("RATE LIMIT (too many requests per minute)", [
-                    f"Switching to {FALLBACK} to keep going.",
-                ])
+                box(
+                    "RATE LIMIT (too many requests per minute)",
+                    [
+                        f"Switching to {FALLBACK} to keep going.",
+                    ],
+                )
                 main_model = FALLBACK
                 stt_model = FALLBACK if stt_model == MODEL else stt_model
                 minute_hits = 0
                 continue
-            box("RATE LIMIT (too many requests per minute)", [
-                f"Retrying in about {int(wait)}s. Speak slower or less often.",
-            ])
+            box(
+                "RATE LIMIT (too many requests per minute)",
+                [
+                    f"Retrying in about {int(wait)}s. Speak slower or less often.",
+                ],
+            )
             countdown(wait)
             continue
 
         if NOMODEL.search(tail) and code != 0:
             if main_model != FALLBACK:
-                box("MODEL NOT AVAILABLE for your key", [
-                    f"{main_model} was not found. Switching to {FALLBACK}.",
-                ])
+                box(
+                    "MODEL NOT AVAILABLE for your key",
+                    [
+                        f"{main_model} was not found. Switching to {FALLBACK}.",
+                    ],
+                )
                 main_model = FALLBACK
                 stt_model = FALLBACK if stt_model == MODEL else stt_model
                 continue
