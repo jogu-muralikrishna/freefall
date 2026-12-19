@@ -496,13 +496,10 @@ def main():
                 stt_model = FALLBACK if stt_model == MODEL else stt_model
                 minute_hits = 0
                 continue
-            box(
-                "RATE LIMIT (too many requests per minute)",
-                [
-                    f"Retrying in about {int(wait)}s. Speak slower or less often.",
-                ],
-            )
-            countdown(wait)
+            # No waiting: go straight back to listening. If the limit is
+            # still active, the next command just retries on its own.
+            say("  (rate limit hit - listening again, no wait)")
+            time.sleep(0.5)
             continue
 
         if NOMODEL.search(tail) and code != 0:
