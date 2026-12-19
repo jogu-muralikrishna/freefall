@@ -19,9 +19,13 @@ if "%GEMINI_API_KEY%"=="" (
     exit /b 1
 )
 
-if not exist "%~dp0engine\.venv\Scripts\python.exe" (
-    echo Engine not installed yet. Run this in PowerShell from the repo folder first:
-    echo   powershell -ExecutionPolicy Bypass -File .\Install-Windows.ps1
+set "VENV=%~dp0.venv"
+if exist "%~dp0engine\.venv\Scripts\python.exe" set "VENV=%~dp0engine\.venv"
+
+if not exist "%VENV%\Scripts\python.exe" (
+    echo Engine not installed yet. Run these in PowerShell from the repo folder first:
+    echo   py -3.12 -m venv .venv
+    echo   .\.venv\Scripts\python.exe -m pip install -e ".[voice]"
     echo.
     pause
     exit /b 1
@@ -38,11 +42,11 @@ powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name = '
 
 if "%SHOW_MIC_BADGE%"=="1" (
     echo active > "%~dp0.mic_active"
-    start "" "%~dp0engine\.venv\Scripts\pythonw.exe" "%~dp0mic_overlay.py" "%~dp0.mic_active"
+    start "" "%VENV%\Scripts\pythonw.exe" "%~dp0mic_overlay.py" "%~dp0.mic_active"
 )
 
 :: freefall_run.py runs the voice loop, shows key/limit problems clearly, and switches to the fallback model if needed.
-"%~dp0engine\.venv\Scripts\python.exe" -X utf8 "%~dp0freefall_run.py"
+"%VENV%\Scripts\python.exe" -X utf8 "%~dp0freefall_run.py"
 set EXITCODE=%ERRORLEVEL%
 
 if exist "%~dp0.mic_active" del /f /q "%~dp0.mic_active"
