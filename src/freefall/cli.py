@@ -7,6 +7,7 @@ import asyncio
 import errno
 import json
 import os
+import re
 import shutil
 import socket
 import sys
@@ -1267,7 +1268,7 @@ async def _run_async(args, cfg: Config) -> int:
     tele.close()
     tasks.close()
     if args.voice:
-        if reply := _spoken_reply(result, brain):
+        if reply := _spoken_reply(result, brain, task_text):
             from .audio.speak import speak_text
 
             await asyncio.to_thread(speak_text, reply)
@@ -1275,23 +1276,35 @@ async def _run_async(args, cfg: Config) -> int:
     return 0 if result.status in ok else 1
 
 
-def _spoken_reply(result, brain) -> str:
-    """Choose a concise spoken response for --voice mode from say/answer or done summary."""
+_QUESTION_PREFIX = re.compile(
+    r"^(?:what|whats|what's|who|whos|who's|where|when|why|how|which|is|are|was|were|can|could|would|should|"
+    r"do|does|did|will|tell\s+me|explain|describe)\b",
+    re.I,
+)
+
+
+def _is_question(text: str) -> bool:
+    s = (text or "").strip()
+    return bool(s) and (s.endswith("?") or bool(_QUESTION_PREFIX.match(s)))
+
+
+def _spoken_reply(result, brain, task_text: str = "") -> str:
+    """Speak only when the agent said/answered something, opened an app, or answered a user question."""
     said = [s.strip() for s in getattr(brain, "said", ()) if isinstance(s, str) and s.strip()]
     if said:
         return ". ".join(s.rstrip(".") for s in said) + "."
     opened = getattr(brain, "_opened", None)
     summary = (result.summary or "").strip()
     if result.status == "done":
-        if summary and summary.lower() != "done":
-            return summary
         if opened:
+            if summary and summary.lower() != "done":
+                return summary
             return f"Okay, {opened} is opened."
-        return "Done."
-    if summary:
-        return summary
-    if result.error:
-        return result.error
+        if _is_question(task_text) and summary and summary.lower() != "done":
+            return summary
+        return ""
+    if _is_question(task_text):
+        return summary or (result.error or "")
     return ""
 
 

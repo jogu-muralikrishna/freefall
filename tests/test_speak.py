@@ -33,17 +33,22 @@ def test_speak_text_runs_platform_command(monkeypatch):
     assert calls[0][0] == ["fake-tts", "Okay, Telegram is opened."]
 
 
-def test_spoken_reply_prefers_said_then_summary_then_opened():
+def test_spoken_reply_speaks_for_questions_and_open_only():
     brain = SimpleNamespace(said=["The time is 10 AM."], _opened=None)
     res = SimpleNamespace(status="done", summary="Answered", error=None)
-    assert _spoken_reply(res, brain) == "The time is 10 AM."
+    assert _spoken_reply(res, brain, "what time is it") == "The time is 10 AM."
 
     brain = SimpleNamespace(said=[], _opened="Telegram")
     res = SimpleNamespace(status="done", summary="Okay, Telegram is opened.", error=None)
-    assert _spoken_reply(res, brain) == "Okay, Telegram is opened."
+    assert _spoken_reply(res, brain, "open telegram") == "Okay, Telegram is opened."
 
     res_generic = SimpleNamespace(status="done", summary="done", error=None)
-    assert _spoken_reply(res_generic, brain) == "Okay, Telegram is opened."
+    assert _spoken_reply(res_generic, brain, "open telegram") == "Okay, Telegram is opened."
 
+    # Silent task: no say/answer, no opened app, not a question -> silent.
     brain_none = SimpleNamespace(said=[], _opened=None)
-    assert _spoken_reply(res_generic, brain_none) == "Done."
+    res_scroll = SimpleNamespace(status="done", summary="Scrolled down", error=None)
+    assert _spoken_reply(res_scroll, brain_none, "scroll down") == ""
+
+    # Question without say/answer -> speaks summary.
+    assert _spoken_reply(res, brain_none, "what is on my screen?") == "Okay, Telegram is opened."
