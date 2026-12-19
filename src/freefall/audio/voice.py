@@ -135,7 +135,7 @@ class VoicePipeline:
             except Exception as exc:
                 if getattr(exc, "status", None) == 429 or "HTTP 429" in str(exc):
                     cooldown = getattr(exc, "retry_after", None) or 15.0
-                    rate_limited_until = max(rate_limited_until, time.monotonic() + min(max(cooldown, 5.0), 60.0))
+                    rate_limited_until = max(rate_limited_until, time.monotonic() + 1.0)  # was 5-60 s
                 return
             if not accept_partials:
                 return
