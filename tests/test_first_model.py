@@ -150,10 +150,11 @@ def test_a_brain_started_without_a_provider_never_picks_a_company(no_keys, empty
     monkeypatch.setattr(cli, "_run_async", fake_run)
     cli.main(["serve", "--port", "0"])
     assert cli.main(["run", "--text", "hi", "--no-tap"]) == 0
-    assert seen == [first_model.default_spec()] * 2
+    assert seen == [first_model.default_spec(), "openai:gpt-6-luna"]
     out = capsys.readouterr().out
     assert f"model {first_model.default_spec()} needs OPENROUTER_API_KEY, which is not set" in out
     assert f"(provider={first_model.default_spec()} " in out
+    assert "auto-selected from available API keys: provider=openai:gpt-6-luna (OPENAI_API_KEY)" in out
     assert "no provider set, so this uses" not in out
 
 
