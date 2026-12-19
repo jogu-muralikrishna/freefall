@@ -1298,23 +1298,27 @@ def _is_question(text: str) -> bool:
     return bool(s) and (s.endswith("?") or bool(_QUESTION_PREFIX.match(s)))
 
 
+_NEXT = " What is your next command?"
+
+
 def _spoken_reply(result, brain, task_text: str = "") -> str:
-    """Speak only when the agent said/answered something, opened an app, or answered a user question."""
+    """What to say aloud when a task ends: what was done, then ask for the next command."""
     said = [s.strip() for s in getattr(brain, "said", ()) if isinstance(s, str) and s.strip()]
     if said:
-        return ". ".join(s.rstrip(".") for s in said) + "."
+        return ". ".join(s.rstrip(".") for s in said) + "." + _NEXT
     opened = getattr(brain, "_opened", None)
     summary = (result.summary or "").strip()
     if result.status == "done":
         if opened:
             if summary and summary.lower() != "done":
-                return summary
-            return f"Okay, {opened} is opened."
-        if _is_question(task_text) and summary and summary.lower() != "done":
-            return summary
-        return ""
+                return summary.rstrip(".") + "." + _NEXT
+            return f"Okay, {opened} is opened." + _NEXT
+        if summary and summary.lower() != "done":
+            return summary.rstrip(".") + "." + _NEXT
+        return "Done." + _NEXT
     if _is_question(task_text):
-        return summary or (result.error or "")
+        text = summary or (result.error or "")
+        return (text.rstrip(".") + "." + _NEXT) if text else ""
     return ""
 
 
