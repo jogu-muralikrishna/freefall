@@ -1,102 +1,436 @@
-<h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-logo-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/freefall-logo-light.png">
-    <img src="assets/freefall-logo-light.png" alt="Freefall" width="320">
-  </picture>
-</h1>
+<#
+.SYNOPSIS
+    Automated Windows 10/11 installer for Freefall Windows Voice Pack.
 
-<p align="center">
-  <a href="https://github.com/jogu-muralikrishna/freefall/actions/workflows/ci.yml"><img src="https://github.com/jogu-muralikrishna/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows" alt="Windows 10 and 11">
-  <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white" alt="Python 3.12+">
-</p>
+.DESCRIPTION
+    Checks/installs Git and Python 3.12+, clones the Freefall engine from the
+    windows-edition branch (with fallback to walidboulanouar/freefall), creates
+    engine\.venv, installs Freefall voice dependencies, checks GEMINI_API_KEY
+    and microphone availability, and creates a Desktop shortcut.
 
-<p align="center"><b>Talk, it clicks. A voice and screen agent built for Windows.</b></p>
+    On default Windows systems, PowerShell execution policy may block running
+    .\Install-Windows.ps1 directly. Run it with ExecutionPolicy Bypass:
 
-<p align="center">
-  <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and Freefall flies to the right spot on screen and does it." width="420">
-</p>
+        powershell -ExecutionPolicy Bypass -File .\Install-Windows.ps1
 
-Freefall is a Windows voice and screen automation agent by **[@jogu-muralikrishna](https://github.com/jogu-muralikrishna)** that works with Google Gemini, OpenAI, Anthropic, OpenRouter, or local models. Speak a command naturally and Freefall listens, transcribes your speech, inspects the screen, and executes mouse and keyboard actions safely.
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\Install-Windows.ps1
 
----
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\Install-Windows.ps1 -RecreateVenv
 
-## Features for Windows
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\Install-Windows.ps1 -WithLocalStt
+#>
 
-- **`Freefall-Voice.bat`** — One-click continuous voice loop using `gemini:gemini-3.5-flash-lite` for fast voice + screen actions.
-- **`mic_overlay.py`** — Always-on-top `🎤 Freefall Listening` badge in the top-right corner. **Right-click** the badge anytime to hide it, or set `SHOW_MIC_BADGE=0` in `Freefall-Voice.bat`.
-- **`Create-Desktop-Shortcut.ps1`** — Creates a **Freefall Voice** shortcut directly on your Windows Desktop.
-- **`Freefall-Windows-Setup-Guide.pdf`** — Complete 5-page illustrated setup and troubleshooting guide ([download PDF](https://github.com/jogu-muralikrishna/freefall/raw/main/Freefall-Windows-Setup-Guide.pdf)).
-- **Built-in Safety Controls** — Press **Esc twice** at any time to stop an active task, or **Ctrl+C** in the terminal to exit.
+param(
+    [switch]$WithLocalStt,
+    [switch]$RecreateVenv,
+    [switch]$SkipWinget
+)
 
----
+$ErrorActionPreference = "Stop"
+Set-Location $PSScriptRoot
 
-## Quick Start on Windows (PowerShell)
+# Engine repository configuration
+$PrimaryEngineRepo = "https://github.com/jogu-muralikrishna/freefall.git"
+$PrimaryEngineBranch = "windows-edition"
+$FallbackEngineRepo = "https://github.com/walidboulanouar/freefall.git"
 
-Requires **Python 3.12+** (Python 3.8 and older are not supported).
+$EngineDir = Join-Path $PSScriptRoot "engine"
+$VenvDir = Join-Path $EngineDir ".venv"
+$VenvPython = Join-Path $VenvDir "Scripts\python.exe"
+$VenvFreefall = Join-Path $VenvDir "Scripts\freefall.exe"
+$MicActiveFile = Join-Path $PSScriptRoot ".mic_active"
 
-```powershell
-git clone https://github.com/jogu-muralikrishna/freefall.git "$HOME\freefall"
-cd "$HOME\freefall"
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip setuptools wheel
-.\.venv\Scripts\python.exe -m pip install -e ".[voice]"
-setx GEMINI_API_KEY "your-gemini-api-key"
-$env:GEMINI_API_KEY = "your-gemini-api-key"
-.\.venv\Scripts\freefall.exe doctor
-.\.venv\Scripts\freefall.exe run --provider gemini:gemini-3.5-flash-lite --dry-run --text "Open Notepad"
-.\.venv\Scripts\freefall.exe run --provider gemini:gemini-3.5-flash-lite --stt gemini:gemini-3.5-flash-lite --dry-run --voice
-.\Create-Desktop-Shortcut.ps1
-```
+$InstalledOk = New-Object System.Collections.Generic.List[string]
+$FailedItems = New-Object System.Collections.Generic.List[string]
+$WarningItems = New-Object System.Collections.Generic.List[string]
 
-After setup, double-click **`Freefall-Voice.bat`** (or the **Freefall Voice** Desktop shortcut) and type `live` to start continuous voice control.
+function Refresh-SessionPath {
+    $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $env:Path = "$machinePath;$userPath"
+}
 
----
+function Invoke-NativeCommand {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$Arguments = @()
+    )
+    # Windows PowerShell 5.1 treats stderr from native commands (such as git progress)
+    # as terminating errors when $ErrorActionPreference is "Stop".
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $FilePath @Arguments
+        return $LASTEXITCODE
+    } catch {
+        return 1
+    } finally {
+        $ErrorActionPreference = $prevPref
+    }
+}
 
-## CLI Usage
+function Show-ManualDownloadLinks {
+    Write-Host ""
+    Write-Host "Please install the missing prerequisites manually, then re-run this installer:" -ForegroundColor Yellow
+    Write-Host "  - Python 3.12+: https://www.python.org/downloads/" -ForegroundColor Yellow
+    Write-Host "    (During Python setup, check 'Add python.exe to PATH')" -ForegroundColor Yellow
+    Write-Host "  - Git for Windows: https://git-scm.com/downloads" -ForegroundColor Yellow
+    Write-Host ""
+}
 
-Run a single text command (dry run, no mouse/keyboard actions):
+function Test-Python312Plus {
+    param(
+        [string]$Exe,
+        [string[]]$BaseArgs = @()
+    )
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $ver = & $Exe @BaseArgs -c "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}'); raise SystemExit(0 if sys.version_info >= (3, 12) else 1)" 2>$null
+        if ($LASTEXITCODE -eq 0 -and $ver) {
+            return [pscustomobject]@{
+                Exe     = $Exe
+                Args    = $BaseArgs
+                Version = ($ver | Select-Object -Last 1).Trim()
+            }
+        }
+    } catch {
+    } finally {
+        $ErrorActionPreference = $prevPref
+    }
+    return $null
+}
 
-```powershell
-.\.venv\Scripts\freefall.exe run --provider gemini:gemini-3.5-flash-lite --dry-run --text "Open Calculator"
-```
+function Find-Python312Plus {
+    $candidates = @(
+        @{ Exe = "py"; Args = @("-3.13") },
+        @{ Exe = "py"; Args = @("-3.12") },
+        @{ Exe = "py"; Args = @("-3") },
+        @{ Exe = "python"; Args = @() },
+        @{ Exe = "python3"; Args = @() },
+        @{ Exe = (Join-Path $env:LocalAppData "Programs\Python\Python313\python.exe"); Args = @() },
+        @{ Exe = (Join-Path $env:LocalAppData "Programs\Python\Python312\python.exe"); Args = @() },
+        @{ Exe = (Join-Path $env:ProgramFiles "Python313\python.exe"); Args = @() },
+        @{ Exe = (Join-Path $env:ProgramFiles "Python312\python.exe"); Args = @() }
+    )
 
-Run a single voice command in live mode:
+    foreach ($c in $candidates) {
+        if (-not $c.Exe) { continue }
+        $cmd = Get-Command $c.Exe -ErrorAction SilentlyContinue
+        $exePath = if ($cmd) { $cmd.Source } elseif (Test-Path $c.Exe) { $c.Exe } else { $null }
+        if ($exePath) {
+            $found = Test-Python312Plus -Exe $exePath -BaseArgs $c.Args
+            if ($found) { return $found }
+        }
+    }
+    return $null
+}
 
-```powershell
-.\.venv\Scripts\freefall.exe run --provider gemini:gemini-3.5-flash-lite --stt gemini:gemini-3.5-flash-lite --live --yes-live --voice
-```
+function Stop-FreefallVenvProcesses {
+    if (Test-Path $MicActiveFile) {
+        Remove-Item -LiteralPath $MicActiveFile -Force -ErrorAction SilentlyContinue
+    }
 
-Check environment, microphone, and provider configuration:
+    $stoppedAny = $false
+    Get-Process -ErrorAction SilentlyContinue | ForEach-Object {
+        try {
+            $procPath = $_.Path
+            if ($procPath -and $procPath.StartsWith($VenvDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+                Write-Host "Stopping running venv process: $($_.ProcessName) (PID $($_.Id))" -ForegroundColor Yellow
+                Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+                $stoppedAny = $true
+            }
+        } catch {
+        }
+    }
 
-```powershell
-.\.venv\Scripts\freefall.exe doctor
-```
+    # Also stop any background mic_overlay.py or freefall.cli launched from another interpreter
+    try {
+        Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe' OR Name = 'python.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -and $_.CommandLine -match "mic_overlay\.py|freefall\.cli" } |
+            ForEach-Object {
+                Write-Host "Stopping background Freefall process (PID $($_.ProcessId))" -ForegroundColor Yellow
+                Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+                $stoppedAny = $true
+            }
+    } catch {
+    }
 
-> **Note on `--provider` and `--stt`:** Pass explicit `--provider` and `--stt` flags when running from the CLI (for example `gemini:gemini-3.5-flash-lite`), or configure them in `Freefall-Voice.bat`. On Python 3.12–3.13, you can also install `.[voice,local-stt]` for offline speech-to-text (`--stt parakeet:v3` or `--stt whisper:small`).
+    if ($stoppedAny) {
+        Start-Sleep -Milliseconds 750
+    }
+}
 
----
+function Get-GeminiApiKey {
+    if (-not [string]::IsNullOrWhiteSpace($env:GEMINI_API_KEY)) {
+        return $env:GEMINI_API_KEY
+    }
+    $userKey = [Environment]::GetEnvironmentVariable("GEMINI_API_KEY", "User")
+    if (-not [string]::IsNullOrWhiteSpace($userKey)) {
+        $env:GEMINI_API_KEY = $userKey
+        return $userKey
+    }
+    $machineKey = [Environment]::GetEnvironmentVariable("GEMINI_API_KEY", "Machine")
+    if (-not [string]::IsNullOrWhiteSpace($machineKey)) {
+        $env:GEMINI_API_KEY = $machineKey
+        return $machineKey
+    }
+    return $null
+}
 
-## Supported Providers & Speech-to-Text
+Write-Host "1. Checking Git and Python 3.12+..." -ForegroundColor Cyan
+$hasWinget = [bool](Get-Command winget -ErrorAction SilentlyContinue)
 
-| Role | Example Specs | Environment Variable |
-| --- | --- | --- |
-| **Planner (`--provider`)** | `gemini:gemini-3.5-flash-lite`, `openai:gpt-4o`, `anthropic:claude-sonnet-4-5`, `openrouter:...` | `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY` |
-| **Speech-to-Text (`--stt`)** | `gemini:gemini-3.5-flash-lite`, `openai:gpt-4o-mini-transcribe`, `groq:whisper-large-v3-turbo`, `parakeet:v3` | Same provider key (no key needed for `parakeet:v3` / `whisper:small`) |
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    if (-not $SkipWinget -and $hasWinget) {
+        Write-Host "Git not found. Installing Git via winget..." -ForegroundColor Yellow
+        $wingetExit = Invoke-NativeCommand -FilePath "winget" -Arguments @("install", "-e", "--id", "Git.Git", "--accept-package-agreements", "--accept-source-agreements")
+        Refresh-SessionPath
+        if ($wingetExit -ne 0 -or -not (Get-Command git -ErrorAction SilentlyContinue)) {
+            Write-Host "ERROR: Git installation via winget failed or Git is not on PATH yet." -ForegroundColor Red
+            Show-ManualDownloadLinks
+            exit 1
+        }
+    } else {
+        Write-Host "ERROR: Git is not installed and winget is unavailable (or -SkipWinget was passed)." -ForegroundColor Red
+        Show-ManualDownloadLinks
+        exit 1
+    }
+}
 
----
+$gitVerExit = Invoke-NativeCommand -FilePath "git" -Arguments @("--version")
+if ($gitVerExit -ne 0) {
+    Write-Host "ERROR: 'git --version' failed." -ForegroundColor Red
+    Show-ManualDownloadLinks
+    exit 1
+}
+$InstalledOk.Add("Git")
 
-## Troubleshooting
+$pyInfo = Find-Python312Plus
+if (-not $pyInfo) {
+    if (-not $SkipWinget -and $hasWinget) {
+        Write-Host "Python 3.12+ not found (older versions like 3.8 are unsupported). Installing Python 3.12 via winget..." -ForegroundColor Yellow
+        $wingetPyExit = Invoke-NativeCommand -FilePath "winget" -Arguments @("install", "-e", "--id", "Python.Python.3.12", "--accept-package-agreements", "--accept-source-agreements")
+        Refresh-SessionPath
+        $pyInfo = Find-Python312Plus
+        if ($wingetPyExit -ne 0 -or -not $pyInfo) {
+            Write-Host "ERROR: Python 3.12+ installation via winget failed or is not on PATH yet." -ForegroundColor Red
+            Show-ManualDownloadLinks
+            exit 1
+        }
+    } else {
+        Write-Host "ERROR: Python 3.12+ is required (older Python 3.8 causes SyntaxError in cli.py), and winget is unavailable." -ForegroundColor Red
+        Show-ManualDownloadLinks
+        exit 1
+    }
+}
+Write-Host "Using Python $($pyInfo.Version) ($($pyInfo.Exe) $($pyInfo.Args -join ' '))" -ForegroundColor Green
+$InstalledOk.Add("Python $($pyInfo.Version)")
 
-- **`speech-to-text failed (HTTP 429)`**: Gemini rate-limited the request. Freefall automatically retries `HTTP 429` with backoff and skips per-second partial STT calls for Gemini by default; wait a few seconds and speak again, or switch `--stt` to another provider or local STT.
-- **`PermissionError` on `pythonw.exe` when updating `.venv`**: Close any running `mic_overlay.py` / `pythonw.exe` process first before recreating `.venv`.
-- **Voice not detected**: Check Windows **Settings > System > Sound > Input** to confirm your microphone is active and not muted, then run `.\.venv\Scripts\freefall.exe doctor`.
-- **Stop an action immediately**: Press **Esc** twice to halt mouse/keyboard control, or **Ctrl+C** in the PowerShell/Command Prompt window.
+# Remove empty leftover engine directory if a previous clone failed halfway
+if ((Test-Path $EngineDir) -and -not (Test-Path (Join-Path $EngineDir "pyproject.toml"))) {
+    $existingItems = Get-ChildItem -LiteralPath $EngineDir -Force -ErrorAction SilentlyContinue
+    if (-not $existingItems -or $existingItems.Count -eq 0) {
+        Remove-Item -LiteralPath $EngineDir -Force -ErrorAction SilentlyContinue
+    }
+}
 
----
+if (-not (Test-Path $EngineDir)) {
+    Write-Host "2. Downloading Freefall engine..." -ForegroundColor Cyan
 
-## License
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $lsRemoteOut = & git ls-remote --heads $PrimaryEngineRepo $PrimaryEngineBranch
+    $lsRemoteExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevPref
 
-Released under the [MIT License](LICENSE) by [@jogu-muralikrishna](https://github.com/jogu-muralikrishna).
+    $cloned = $false
+    if ($lsRemoteExit -eq 0 -and -not [string]::IsNullOrWhiteSpace(($lsRemoteOut | Out-String))) {
+        Write-Host "Cloning from primary source: $PrimaryEngineRepo (branch: $PrimaryEngineBranch)..." -ForegroundColor Cyan
+        $cloneExit = Invoke-NativeCommand -FilePath "git" -Arguments @("clone", "-b", $PrimaryEngineBranch, $PrimaryEngineRepo, $EngineDir)
+        if ($cloneExit -eq 0 -and (Test-Path (Join-Path $EngineDir "pyproject.toml"))) {
+            Write-Host "Engine cloned from $PrimaryEngineRepo ($PrimaryEngineBranch)." -ForegroundColor Green
+            $InstalledOk.Add("Freefall engine ($PrimaryEngineRepo [$PrimaryEngineBranch])")
+            $cloned = $true
+        } else {
+            Write-Host "Primary clone failed; cleaning up partial directory before trying fallback..." -ForegroundColor Yellow
+            if (Test-Path $EngineDir) {
+                Remove-Item -LiteralPath $EngineDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } else {
+        Write-Host "Branch '$PrimaryEngineBranch' not found on $PrimaryEngineRepo; trying fallback..." -ForegroundColor Yellow
+    }
+
+    if (-not $cloned) {
+        Write-Host "Cloning from fallback source: $FallbackEngineRepo..." -ForegroundColor Cyan
+        $fallbackExit = Invoke-NativeCommand -FilePath "git" -Arguments @("clone", $FallbackEngineRepo, $EngineDir)
+        if ($fallbackExit -eq 0 -and (Test-Path (Join-Path $EngineDir "pyproject.toml"))) {
+            Write-Host "Engine cloned from fallback source: $FallbackEngineRepo." -ForegroundColor Green
+            $InstalledOk.Add("Freefall engine ($FallbackEngineRepo)")
+            $cloned = $true
+        }
+    }
+
+    if (-not $cloned) {
+        Write-Host "ERROR: Failed to clone Freefall engine from both:" -ForegroundColor Red
+        Write-Host "  - Primary : $PrimaryEngineRepo (branch: $PrimaryEngineBranch)" -ForegroundColor Red
+        Write-Host "  - Fallback: $FallbackEngineRepo" -ForegroundColor Red
+        Write-Host "Check your internet connection and Git access, then re-run this script." -ForegroundColor Red
+        exit 1
+    }
+} else {
+    Write-Host "2. Engine folder already exists, skipping clone." -ForegroundColor Cyan
+    $InstalledOk.Add("Freefall engine (existing folder)")
+}
+
+$needCreateVenv = $RecreateVenv -or (-not (Test-Path $VenvPython))
+if (-not $needCreateVenv -and (Test-Path $VenvPython)) {
+    $venvOk = Test-Python312Plus -Exe $VenvPython
+    if (-not $venvOk) {
+        Write-Host "Existing engine\.venv uses Python < 3.12; recreating with Python $($pyInfo.Version)..." -ForegroundColor Yellow
+        $needCreateVenv = $true
+    }
+}
+
+if ($needCreateVenv) {
+    Write-Host "3. Stopping any locked venv processes and creating engine\.venv..." -ForegroundColor Cyan
+    Stop-FreefallVenvProcesses
+    if (Test-Path $VenvDir) {
+        Remove-Item -LiteralPath $VenvDir -Recurse -Force
+    }
+    $venvArgs = @($pyInfo.Args) + @("-m", "venv", $VenvDir)
+    $venvExit = Invoke-NativeCommand -FilePath $pyInfo.Exe -Arguments $venvArgs
+    if ($venvExit -ne 0 -or -not (Test-Path $VenvPython)) {
+        Write-Host "ERROR: Failed to create virtual environment at $VenvDir." -ForegroundColor Red
+        exit 1
+    }
+    $InstalledOk.Add("Virtual environment (engine\.venv)")
+} else {
+    Write-Host "3. Existing Python 3.12+ engine\.venv found." -ForegroundColor Cyan
+    $InstalledOk.Add("Virtual environment (existing engine\.venv)")
+}
+
+Write-Host "4. Upgrading pip, setuptools, wheel and installing Freefall engine..." -ForegroundColor Cyan
+$pipUpgradeExit = Invoke-NativeCommand -FilePath $VenvPython -Arguments @("-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel")
+if ($pipUpgradeExit -ne 0) {
+    Write-Host "ERROR: Failed to upgrade pip/setuptools/wheel." -ForegroundColor Red
+    exit 1
+}
+
+$extras = @("voice")
+if ($WithLocalStt) {
+    $minor = [int]($pyInfo.Version.Split('.')[1])
+    if ($minor -ge 14) {
+        Write-Host "Warning: [local-stt] wheels currently target Python 3.12-3.13; skipping local-stt on Python $($pyInfo.Version)." -ForegroundColor Yellow
+        $WarningItems.Add("Skipped [local-stt] on Python $($pyInfo.Version)")
+    } else {
+        $extras += "local-stt"
+    }
+}
+$extraSpec = "$EngineDir[$($extras -join ',')]"
+$pipInstallExit = Invoke-NativeCommand -FilePath $VenvPython -Arguments @("-m", "pip", "install", "-e", $extraSpec)
+if ($pipInstallExit -ne 0) {
+    Write-Host "ERROR: Failed to install Freefall engine package ($extraSpec)." -ForegroundColor Red
+    exit 1
+}
+$InstalledOk.Add("Freefall package ($($extras -join ', '))")
+
+Write-Host "5. Checking GEMINI_API_KEY, doctor, and microphone..." -ForegroundColor Cyan
+$apiKey = Get-GeminiApiKey
+if (-not $apiKey) {
+    Write-Host ""
+    Write-Host "GEMINI_API_KEY is not set yet." -ForegroundColor Yellow
+    Write-Host "Get a free Gemini API key at: https://aistudio.google.com/" -ForegroundColor Yellow
+    Write-Host "Then save it in PowerShell before running Freefall:" -ForegroundColor Yellow
+    Write-Host '  setx GEMINI_API_KEY "your-key-here"' -ForegroundColor Yellow
+    Write-Host '  $env:GEMINI_API_KEY = "your-key-here"   # for the current PowerShell session' -ForegroundColor Yellow
+    Write-Host ""
+    $WarningItems.Add("GEMINI_API_KEY not set (get a free key at https://aistudio.google.com/)")
+} else {
+    $InstalledOk.Add("GEMINI_API_KEY detected")
+}
+
+if (Test-Path $VenvFreefall) {
+    $docExit = Invoke-NativeCommand -FilePath $VenvFreefall -Arguments @("doctor")
+} else {
+    $docExit = Invoke-NativeCommand -FilePath $VenvPython -Arguments @("-m", "freefall.cli", "doctor")
+}
+if ($docExit -eq 0) {
+    $InstalledOk.Add("freefall doctor")
+} else {
+    $WarningItems.Add("freefall doctor reported issues (exit code $docExit)")
+}
+
+$micCheckScript = @"
+import sys
+import sounddevice as sd
+devices = sd.query_devices()
+inputs = [d for d in devices if d.get("max_input_channels", 0) > 0]
+default_dev = sd.default.device
+default_in = default_dev[0] if default_dev is not None else -1
+if not inputs or default_in is None or int(default_in) < 0:
+    print("No active default microphone detected.")
+    sys.exit(2)
+print(f"Default audio devices [in, out]: {default_dev}")
+"@
+$micExit = Invoke-NativeCommand -FilePath $VenvPython -Arguments @("-c", $micCheckScript)
+if ($micExit -eq 0) {
+    $InstalledOk.Add("Microphone detected")
+} else {
+    Write-Host "No active microphone was found. Voice mode needs a microphone, but installation will continue." -ForegroundColor Yellow
+    Write-Host "To enable a microphone later: Windows Settings > Privacy & security > Microphone, and System > Sound > Input." -ForegroundColor Yellow
+    $WarningItems.Add("No active microphone detected (voice mode requires a microphone)")
+}
+
+Write-Host "6. Creating Desktop shortcut..." -ForegroundColor Cyan
+$shortcutScript = Join-Path $PSScriptRoot "Create-Desktop-Shortcut.ps1"
+if (Test-Path $shortcutScript) {
+    try {
+        & $shortcutScript
+        $InstalledOk.Add("Desktop shortcut (Freefall Voice.lnk)")
+    } catch {
+        Write-Host "Warning: Could not create Desktop shortcut: $($_.Exception.Message)" -ForegroundColor Yellow
+        $FailedItems.Add("Desktop shortcut creation")
+    }
+} else {
+    Write-Host "Warning: Create-Desktop-Shortcut.ps1 not found." -ForegroundColor Yellow
+    $FailedItems.Add("Desktop shortcut (script missing)")
+}
+
+Write-Host ""
+Write-Host "==================== Install Summary ====================" -ForegroundColor Cyan
+Write-Host "Installed OK:" -ForegroundColor Green
+foreach ($item in $InstalledOk) {
+    Write-Host "  [OK] $item" -ForegroundColor Green
+}
+
+if ($WarningItems.Count -gt 0) {
+    Write-Host "Warnings:" -ForegroundColor Yellow
+    foreach ($item in $WarningItems) {
+        Write-Host "  [!]  $item" -ForegroundColor Yellow
+    }
+}
+
+if ($FailedItems.Count -gt 0) {
+    Write-Host "Failed:" -ForegroundColor Red
+    foreach ($item in $FailedItems) {
+        Write-Host "  [X]  $item" -ForegroundColor Red
+    }
+}
+
+Write-Host ""
+Write-Host "Next steps:" -ForegroundColor Cyan
+if (-not $apiKey) {
+    Write-Host "  1. Get a free Gemini API key at https://aistudio.google.com/" -ForegroundColor Yellow
+    Write-Host '  2. Run: setx GEMINI_API_KEY "your-key-here"' -ForegroundColor Yellow
+    Write-Host '  3. Run: $env:GEMINI_API_KEY = "your-key-here"' -ForegroundColor Yellow
+}
+Write-Host '  - Verify setup: .\engine\.venv\Scripts\freefall.exe doctor' -ForegroundColor White
+Write-Host '  - Test key and model limits: powershell -ExecutionPolicy Bypass -File .\Check-GeminiKey.ps1' -ForegroundColor White
+Write-Host '  - Dry-run text: .\engine\.venv\Scripts\freefall.exe run --provider gemini:gemini-3.5-flash --dry-run --text "Open Notepad"' -ForegroundColor White
+Write-Host '  - Launch voice: Double-click "Freefall Voice" on your Desktop (press Esc twice to stop).' -ForegroundColor White
+Write-Host "=========================================================" -ForegroundColor Cyan
