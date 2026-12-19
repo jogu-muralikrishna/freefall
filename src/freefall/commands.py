@@ -260,6 +260,28 @@ def _unterminated_quote(text: str) -> bool:
     return True
 
 
+_MULTILINE_VERBS = re.compile(r"^\s*(?:type|paste|answer)\b\s*:?\s*(.*)$", re.I | re.S)
+
+
+def _open_string(line: str) -> bool:
+    """True when a type/paste/answer line opened a quote that has not closed yet.
+
+    Models often put real line breaks inside paste "..." (code). The closing
+    quote is a final unescaped quote of the same kind as the opening one."""
+    c = _clean(line)
+    m = _MULTILINE_VERBS.match(c)
+    if not m:
+        return False
+    rest = m.group(1).strip()
+    if not rest or rest[0] not in "\"'":
+        return False
+    if len(rest) >= 2 and rest[-1] == rest[0]:
+        backslashes = len(rest) - 1 - len(rest[:-1].rstrip("\\"))
+        if backslashes % 2 == 0:
+            return False
+    return True
+
+
 def _clean(line: str) -> str:
     s = line.translate(_SMART).strip()
     s = _PREFIX.sub("", s, count=1)
@@ -646,6 +668,7 @@ class LineParser:
     prose: list[str] = field(default_factory=list)
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
+    pending: str | None = None  # a type/paste/answer line whose quote is still open
 
     def __post_init__(self) -> None:
         if self.space not in COORDINATE_SPACES:
@@ -660,11 +683,20 @@ class LineParser:
         out: list[Parsed] = []
         while "\n" in self.buffer:
             line, self.buffer = self.buffer.split("\n", 1)
+            if self.pending is not None:
+                line = self.pending + "\\n" + line.rstrip("\r")
+                self.pending = None
+            if _open_string(line) and len(line) < 30000:
+                self.pending = line  # quote still open: the next line continues it
+                continue
             out.extend(self._line(line))
         return out
 
     def flush(self) -> list[Parsed]:
         line, self.buffer = self.buffer, ""
+        if self.pending is not None:
+            line = self.pending + ("\\n" + line if line else "")
+            self.pending = None
         return self._line(line) if line.strip() else []
 
     def _line(self, line: str) -> list[Parsed]:
