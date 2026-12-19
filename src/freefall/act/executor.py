@@ -83,7 +83,13 @@ class Executor:
         if cmd.verb not in INPUT_VERBS:
             res.posted_t = self.clock.now()
             return res
-        if cmd.verb == "paste":
+        via_clipboard = cmd.verb == "paste" or (
+            cmd.verb == "type"
+            and sys.platform == "win32"
+            and self.live
+            and len(str(cmd.args.get("text", ""))) > 6
+        )
+        if via_clipboard:
             if sys.platform != "win32":
                 res.error = "paste is only supported on Windows"
                 return res
@@ -99,7 +105,7 @@ class Executor:
         else:
             cmd_to_plan = cmd
         limit = getattr(self.backend, "max_type_chars", None)
-        if cmd.verb == "type" and limit is not None:
+        if cmd.verb == "type" and limit is not None and not via_clipboard:
             # A backend that types one character at a time (Windows, public
             # #1260) takes at most `limit` per line, as the Windows client.
             # The brain refuses such a line first (Brain.refuses) and goes on;
