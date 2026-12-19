@@ -110,8 +110,8 @@ class InsufficientQuotaSTTError(RateLimitedSTTError):
     is_quota = True
 
 
-_MAX_429_RETRIES = 3
-_MAX_429_WAIT_S = 5.0
+_MAX_429_RETRIES = 1
+_MAX_429_WAIT_S = 1.0
 
 
 def _is_insufficient_quota(body: bytes) -> bool:
