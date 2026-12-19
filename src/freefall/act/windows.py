@@ -326,8 +326,15 @@ _APP_ALIASES: dict[str, tuple[str, ...]] = {
     "google chrome": ("chrome.exe", r"%ProgramFiles%\Google\Chrome\Application\chrome.exe", "Google Chrome"),
     "edge": ("msedge.exe", r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe", "Microsoft Edge"),
     "microsoft edge": ("msedge.exe", r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe", "Microsoft Edge"),
-    "telegram": (r"%APPDATA%\Telegram Desktop\Telegram.exe", "Telegram"),
-    "whatsapp": ("WhatsApp",),
+    "telegram": (
+        r"%APPDATA%\Telegram Desktop\Telegram.exe",
+        r"%LOCALAPPDATA%\Telegram Desktop\Telegram.exe",
+        r"%LOCALAPPDATA%\Programs\Telegram Desktop\Telegram.exe",
+        r"%ProgramFiles%\Telegram Desktop\Telegram.exe",
+        r"%ProgramFiles(x86)%\Telegram Desktop\Telegram.exe",
+        "Telegram",
+    ),
+    "whatsapp": (r"%LOCALAPPDATA%\WhatsApp\WhatsApp.exe", "WhatsApp"),
 }
 
 
@@ -405,6 +412,60 @@ def _find_start_menu_shortcut(name: str) -> Path | None:
     return partial
 
 
+def _find_start_app(name: str) -> tuple[str, str] | None:
+    """(display name, AppUserModelID) of an app in the Start menu list, or None.
+
+    Microsoft Store apps (WhatsApp, Telegram from the Store, ...) have no .lnk
+    file, so the shortcut search above misses them. Get-StartApps lists both.
+    The name goes in through the environment, never into the script text."""
+    needle = name.strip()
+    if not needle or len(needle) > 60:
+        return None
+    script = (
+        "$n = $env:FREEFALL_APP_NAME; "
+        "Get-StartApps | Where-Object { $_.Name -like ('*' + $n + '*') } | "
+        "Sort-Object { $_.Name.Length } | Select-Object -First 1 | "
+        "ForEach-Object { $_.Name + [char]9 + $_.AppID }"
+    )
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            env=dict(os.environ, FREEFALL_APP_NAME=needle),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    line = out.splitlines()[0] if out else ""
+    display, _, app_id = line.partition("\t")
+    if display and app_id.strip():
+        return display.strip(), app_id.strip()
+    return None
+
+
+def _registered_app_path(name: str) -> str | None:
+    """The program the "App Paths" registry key lists for `name`.exe, if any."""
+    try:
+        import winreg
+    except ImportError:
+        return None
+    exe = name.strip() if name.strip().lower().endswith(".exe") else f"{name.strip()}.exe"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, rf"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe}") as key:
+                value, _ = winreg.QueryValueEx(key, "")
+        except OSError:
+            continue
+        value = os.path.expandvars(str(value).strip().strip('"'))
+        if value and os.path.exists(value):
+            return value
+    return None
+
+
 def _launch_candidate(candidate: str) -> str | None:
     expanded = os.path.expandvars(os.path.expanduser(candidate))
     if os.path.exists(expanded):
@@ -441,4 +502,15 @@ def open_windows(target: str) -> str:
     if not raw.lower().endswith(".exe"):
         if launched := _launch_candidate(f"{raw}.exe"):
             return launched
+    if registered := _registered_app_path(raw):
+        os.startfile(registered)
+        return Path(registered).stem
+    if start_app := _find_start_app(raw):
+        display, app_id = start_app
+        subprocess.Popen(
+            ["explorer.exe", f"shell:AppsFolder\\{app_id}"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return display
     raise FileNotFoundError(f"could not find app or path: {raw}")
