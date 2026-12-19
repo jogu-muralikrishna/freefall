@@ -514,6 +514,14 @@ def _launch_candidate(candidate: str) -> str | None:
     return None
 
 
+_WEB_FALLBACKS: dict[str, tuple[str, str]] = {
+    "whatsapp": ("whatsapp:", "https://web.whatsapp.com"),
+    "whatsapp web": ("https://web.whatsapp.com", "https://web.whatsapp.com"),
+    "telegram": ("tg:", "https://web.telegram.org"),
+    "spotify": ("spotify:", "https://open.spotify.com"),
+}
+
+
 def open_windows(target: str) -> str:
     """Open a URL, file/folder path, or Windows application by name."""
     raw = target.strip()
@@ -545,4 +553,13 @@ def open_windows(target: str) -> str:
             stderr=subprocess.DEVNULL,
         )
         return display
+    web = _WEB_FALLBACKS.get(raw.lower())
+    if web:
+        scheme, url = web
+        try:
+            os.startfile(scheme)  # the installed app's protocol, if any
+            return raw
+        except OSError:
+            os.startfile(url)  # not installed: open the web version
+            return url
     raise FileNotFoundError(f"could not find app or path: {raw}")
