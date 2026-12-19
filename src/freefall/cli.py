@@ -1365,6 +1365,14 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
     def on_intent(text: str) -> None:
         out(f"voice intent: {text!r}")
+        from .control import match_control
+
+        if ctl := match_control(text):
+            out(f"[[CONTROL:{ctl}]]")  # freefall_run.py reads this line and switches mode
+            try:
+                sys.stdout.flush()
+            finally:
+                os._exit(0)
         brain.task_from_partial = True
         if not first.done():
             first.set_result(text)
