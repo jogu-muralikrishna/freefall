@@ -1,9 +1,15 @@
 """Tests for cross-platform voice TTS replies and CLI spoken summary selection."""
 
+import asyncio
 from types import SimpleNamespace
 
+from brain_host import as_brain_host
+
 from freefall.audio import speak
-from freefall.cli import _spoken_reply
+from freefall.cli import _CLOSE_TAB_RE, _CLOSE_WINDOW_RE, _spoken_reply
+from freefall.commands import parse_line
+from freefall.decide.fake import FakeDecider
+from freefall.safety.gate import SafetyGate
 
 
 def test_clean_for_speech_strips_markdown_and_caps():
@@ -52,3 +58,16 @@ def test_spoken_reply_speaks_for_questions_and_open_only():
 
     # Question without say/answer -> speaks summary.
     assert _spoken_reply(res, brain_none, "what is on my screen?") == "Okay, Telegram is opened."
+
+
+def test_spoken_close_patterns_and_gate_allow(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    assert _CLOSE_TAB_RE.search("close the tab")
+    assert _CLOSE_WINDOW_RE.search("close window")
+    assert _CLOSE_WINDOW_RE.search("close this screen")
+
+    gate = SafetyGate(FakeDecider({"risk": 0}), platform="windows", confirmations=False)
+    gate.spoken_close = True
+    gate.spoken_close_window = True
+    assert asyncio.run(gate.check(parse_line("press ctrl+w"))).action == "allow"
+    assert asyncio.run(gate.check(parse_line("press alt+f4"))).action == "allow"

@@ -1224,6 +1224,8 @@ async def _run_async(args, cfg: Config) -> int:
         # even if a previous command left an unfinished task active.
         request = tasks.add(task_text, activate=True)
         brain.note_task_id = request.id
+        gate.spoken_close = bool(_CLOSE_TAB_RE.search(task_text))
+        gate.spoken_close_window = bool(_CLOSE_WINDOW_RE.search(task_text))
         out(f"task: {task_text}")
         result = await brain.run(task_text)
     except KeyboardInterrupt:
@@ -1234,6 +1236,8 @@ async def _run_async(args, cfg: Config) -> int:
         if result.status == "done" and (record := tasks.get(request.id)) and record.status != "done":
             tasks.done(request.id)
     finally:
+        gate.spoken_close = False
+        gate.spoken_close_window = False
         executor.release_all()
         capturer.stop()
         if monitor:
@@ -1276,6 +1280,12 @@ async def _run_async(args, cfg: Config) -> int:
     return 0 if result.status in ok else 1
 
 
+_CLOSE_TAB_RE = re.compile(r"\b(?:close|shut)\b(?:\s+(?:the|this|that|my|current|active|open))?\s+\btab\b", re.I)
+_CLOSE_WINDOW_RE = re.compile(
+    r"\b(?:close|shut)\b(?:\s+(?:the|this|that|my|current|active|open))?\s+(?:window|screen|app|browser|it)\b"
+    r"|^(?:please\s+)?(?:close|shut)(?:\s+this)?$",
+    re.I,
+)
 _QUESTION_PREFIX = re.compile(
     r"^(?:what|whats|what's|who|whos|who's|where|when|why|how|which|is|are|was|were|can|could|would|should|"
     r"do|does|did|will|tell\s+me|explain|describe)\b",

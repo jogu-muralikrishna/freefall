@@ -1645,6 +1645,7 @@ class SafetyGate:
         self.confirmations = confirmations
         self.held: set[str] = set()
         self.spoken_close: bool = False
+        self.spoken_close_window: bool = False
         # Typed since the last Return (TYPED_LINE_CAP); updated in finalize.
         # The server gives every gate of a session the session's record.
         self.line = TypedLine()
@@ -1715,9 +1716,11 @@ class SafetyGate:
         return "mouse" in set(held) | self.held
 
     def _is_spoken_close(self, keys: set[str]) -> bool:
-        if not self.spoken_close:
-            return False
-        return keys == ({"cmd", "w"} if self.platform == "macos" else {"control", "w"})
+        if self.spoken_close and keys == ({"cmd", "w"} if self.platform == "macos" else {"control", "w"}):
+            return True
+        if self.spoken_close_window and keys == ({"cmd", "q"} if self.platform == "macos" else {"option", "f4"}):
+            return True
+        return False
 
     def _combo(self, keys: set[str]) -> Verdict | None:
         combo = "+".join(sorted(keys))
