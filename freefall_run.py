@@ -446,6 +446,17 @@ def main():
         say("[Listening for your next voice command...]")
         code, tail = run_once(main_model, stt_model)
 
+        if re.search(r"voice input unavailable|needs the voice extra", tail, re.I):
+            box(
+                "MICROPHONE SUPPORT NOT INSTALLED",
+                [
+                    "Run this once, then start again:",
+                    'pip install -e ".[voice]"',
+                    "(or: pip install sounddevice)",
+                ],
+            )
+            return 2
+
         if BADKEY.search(tail):
             box(
                 "API KEY PROBLEM",
@@ -496,10 +507,7 @@ def main():
                 stt_model = FALLBACK if stt_model == MODEL else stt_model
                 minute_hits = 0
                 continue
-            # No waiting: go straight back to listening. If the limit is
-            # still active, the next command just retries on its own.
-            say("  (rate limit hit - listening again, no wait)")
-            time.sleep(0.5)
+            countdown(min(wait, 5))  # never more than 5 seconds
             continue
 
         if NOMODEL.search(tail) and code != 0:
