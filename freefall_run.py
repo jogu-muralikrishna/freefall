@@ -1,16 +1,26 @@
-"""Freefall voice runner: Gemini 3.5 Flash, quota/key error detection, auto fallback.
+"""Freefall voice runner: Gemini, key checks, speed check, auto fallback, app-not-found help.
 
 Run by Freefall-Voice.bat with the engine's venv python. Env overrides:
   FREEFALL_MODEL           main model          (default gemini-3.5-flash)
   FREEFALL_STT_MODEL       speech-to-text model (default = main model)
-  FREEFALL_FALLBACK_MODEL  used when the main model's quota is gone (default gemini-3.1-flash-lite)
+  FREEFALL_FALLBACK_MODEL  used when the main model is slow, limited or missing (default gemini-3.1-flash-lite)
+  FREEFALL_NO_CACHE=1      always re-test the main model at start (ignore the 2-hour memory)
+
+What this launcher protects your users from:
+  * a stale or badly pasted GEMINI_API_KEY (it reads the saved key, trims spaces and quotes)
+  * a placeholder key such as "your-key-here"
+  * a main model that hangs or is slow (it switches to the fast backup before starting)
+  * waiting 10 seconds on every start when the main model is known to be slow
+  * "could not find app or path: X" (it looks for the app and adds a Start menu shortcut)
 """
 
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -28,9 +38,12 @@ QUOTA = re.compile(r"HTTP 429|status[ :=]+429|\b429 (?:Too|Client)|RESOURCE_EXHA
 BADKEY = re.compile(r"API key not valid|API_KEY_INVALID|API key expired|HTTP 40[13]|status[ :=]+40[13]", re.I)
 NOMODEL = re.compile(r"HTTP 404|status[ :=]+404|is not found for API|not supported for generateContent", re.I)
 DAILY = re.compile(r"per.?day|daily|PerDayPer", re.I)
-API_BASE = os.environ.get("FREEFALL_API_BASE", "https://generativelanguage.googleapis.com/v1beta/models")
-SLOW_MS = 6000  # a model slower than this is not good for live voice
 DELAY = re.compile(r'retry(?:Delay)?\D{0,12}?(\d+(?:\.\d+)?)\s*s', re.I)
+APPFAIL = re.compile(r"could not find app or path:\s*(.+?)\s*$", re.I)
+API_BASE = os.environ.get("FREEFALL_API_BASE", "https://generativelanguage.googleapis.com/v1beta/models")
+SLOW_MS = 6000          # a model slower than this is not good for live voice
+PREFLIGHT_SECS = 10     # give up waiting after this long
+CACHE_TTL = 2 * 3600    # remember "main model was slow" for 2 hours
 
 
 def say(msg=""):
@@ -47,6 +60,53 @@ def box(title, lines):
     say()
 
 
+# ---------------------------------------------------------------- API key
+
+def load_key():
+    """Return the key to use. On Windows the key saved with setx wins over a stale
+    value left in an old PowerShell window. Spaces and quotes are trimmed."""
+    saved = ""
+    if os.name == "nt":
+        try:
+            import winreg
+            places = (
+                (winreg.HKEY_CURRENT_USER, "Environment"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+            )
+            for hive, path in places:
+                try:
+                    with winreg.OpenKey(hive, path) as k:
+                        val, _ = winreg.QueryValueEx(k, "GEMINI_API_KEY")
+                    if str(val).strip():
+                        saved = str(val)
+                        break
+                except OSError:
+                    continue
+        except Exception:
+            pass
+    proc = os.environ.get("GEMINI_API_KEY", "")
+    clean = lambda s: s.strip().strip('"').strip("'").strip()
+    key = clean(saved) or clean(proc)
+    stale = bool(clean(saved)) and bool(clean(proc)) and clean(saved) != clean(proc)
+    if key:
+        os.environ["GEMINI_API_KEY"] = key  # the engine inherits the cleaned key
+    return key, stale
+
+
+def key_problem(key):
+    """Return a short message when the key is clearly not a real key, else ''."""
+    low = key.lower()
+    if re.search(r"\s", key):
+        return "The key has a space inside it (bad copy and paste)."
+    if len(key) < 20:
+        return f"The key is only {len(key)} characters long. Real keys are much longer."
+    if any(w in low for w in ("your-key", "your_key", "yourkey", "paste", "api-key", "api_key", "here", "...")):
+        return "The key looks like placeholder text, not a real key."
+    return ""
+
+
+# ---------------------------------------------------------------- engine process
+
 def run_once(main_model, stt_model):
     cmd = [
         sys.executable, "-X", "utf8", "-m", "freefall.cli", "run",
@@ -56,6 +116,7 @@ def run_once(main_model, stt_model):
     ]
     env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", FORCE_COLOR="1")
     tail = deque(maxlen=15)
+    hinted = set()
     proc = subprocess.Popen(
         cmd, cwd=ENGINE, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -66,6 +127,12 @@ def run_once(main_model, stt_model):
             sys.stdout.write(line)
             sys.stdout.flush()
             tail.append(line)
+            m = APPFAIL.search(re.sub(r"\x1b\[[0-9;]*m", "", line))
+            if m:
+                name = m.group(1).strip().strip("\"'.")
+                if name and name.lower() not in hinted:
+                    hinted.add(name.lower())
+                    threading.Thread(target=app_help, args=(name,), daemon=True).start()
         proc.wait()
     except KeyboardInterrupt:
         proc.terminate()
@@ -73,7 +140,139 @@ def run_once(main_model, stt_model):
     return proc.returncode, "\n".join(tail)
 
 
-def preflight(model, timeout=10):
+# ---------------------------------------------------------------- "could not find app" help
+
+def _ps(script, extra_env=None, timeout=20):
+    env = dict(os.environ, **(extra_env or {}))
+    r = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env,
+    )
+    return (r.stdout or "").strip()
+
+
+def _norm(s):
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def find_exe(name):
+    """Look for NAME's program in the usual install folders (shallow search)."""
+    key = _norm(name)
+    if len(key) < 3:
+        return None
+    roots = [
+        os.environ.get("APPDATA"),
+        os.environ.get("LOCALAPPDATA"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs") if os.environ.get("LOCALAPPDATA") else None,
+        os.environ.get("ProgramFiles"),
+        os.environ.get("ProgramFiles(x86)"),
+    ]
+    skip = re.compile(r"unins|update|setup|crash|helper|installer", re.I)
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        try:
+            entries = os.listdir(root)
+        except OSError:
+            continue
+        for d in entries:
+            if key not in _norm(d):
+                continue
+            base = os.path.join(root, d)
+            if not os.path.isdir(base):
+                continue
+            for cur, dirs, files in os.walk(base):
+                if cur[len(base):].count(os.sep) >= 2:
+                    dirs[:] = []
+                for f in files:
+                    if f.lower().endswith(".exe") and key in _norm(f[:-4]) and not skip.search(f):
+                        return os.path.join(cur, f)
+    return None
+
+
+def app_help(name):
+    """Runs in the background when Freefall says it could not open an app."""
+    try:
+        if os.name != "nt":
+            return
+        # 1) Windows may list it under a longer name, e.g. "Telegram Desktop".
+        found = _ps('Get-StartApps | Where-Object { $_.Name -like ("*" + $env:FF_NAME + "*") } | '
+                    'Select-Object -First 3 -ExpandProperty Name', {"FF_NAME": name})
+        names = [n.strip() for n in found.splitlines() if n.strip()]
+        if names:
+            box(f"CAN'T OPEN '{name}' BY THAT NAME", [
+                "Windows lists it as: " + ", ".join(names),
+                f'Say it exactly like that, for example: "Open {names[0]}".',
+            ])
+            return
+        # 2) Installed, but not in the Start menu: add a shortcut with the spoken name.
+        exe = find_exe(name)
+        if exe:
+            start = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs")
+            lnk = os.path.join(start, name.strip().title() + ".lnk")
+            _ps('$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:FF_LNK);'
+                '$s.TargetPath=$env:FF_EXE;$s.Save()', {"FF_LNK": lnk, "FF_EXE": exe})
+            if os.path.isfile(lnk):
+                box(f"FIXED: ADDED '{name}' TO THE START MENU", [
+                    f"Found it at: {exe}",
+                    f'Now say the command again: "Open {name}".',
+                ])
+                return
+        # 3) Not installed.
+        box(f"'{name}' IS NOT INSTALLED (or has another name)", [
+            "Install it first, then say the command again.",
+            f"To search: winget search {name}",
+            "Tip: say the app's name exactly as the Start menu shows it.",
+        ])
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- model speed check
+
+def _cache_file():
+    root = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    folder = os.path.join(root, "Freefall")
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError:
+        return None
+    return os.path.join(folder, "model_check.json")
+
+
+def _key_id():
+    return hashlib.sha256(os.environ.get("GEMINI_API_KEY", "").encode()).hexdigest()[:12]
+
+
+def cache_read(model):
+    if os.environ.get("FREEFALL_NO_CACHE"):
+        return None
+    path = _cache_file()
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        if d.get("model") == model and d.get("key") == _key_id() and time.time() - d.get("time", 0) < CACHE_TTL:
+            return d
+    except Exception:
+        pass
+    return None
+
+
+def cache_write(model, problem):
+    path = _cache_file()
+    if not path:
+        return
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            if problem:
+                json.dump({"model": model, "key": _key_id(), "time": time.time(), "problem": problem}, fh)
+            else:
+                json.dump({}, fh)
+    except Exception:
+        pass
+
+
+def preflight(model, timeout=PREFLIGHT_SECS):
     """One tiny request before starting: returns (status, detail_ms_or_text)."""
     url = f"{API_BASE}/{model}:generateContent"
     body = json.dumps({"contents": [{"parts": [{"text": "hi"}]}]}).encode()
@@ -92,10 +291,21 @@ def preflight(model, timeout=10):
 
 
 def pick_model(main_model, stt_model):
-    """Switch to the fallback model before starting if the main one is too slow or unusable."""
+    """Returns (main, stt, fatal). Switches to the fallback before starting if the main
+    model is too slow or unusable. fatal=True means the key itself is wrong."""
     if main_model == FALLBACK:
-        return main_model, stt_model
-    say(f"Checking {main_model} speed...")
+        return main_model, stt_model, False
+
+    cached = cache_read(main_model)
+    if cached:
+        mins = max(1, int((CACHE_TTL - (time.time() - cached["time"])) / 60))
+        box("USING THE FASTER BACKUP MODEL", [
+            cached.get("problem", f"{main_model} was slow earlier."),
+            f"Switching to {FALLBACK} (will test {main_model} again in about {mins} min).",
+        ])
+        return FALLBACK, (FALLBACK if stt_model == MODEL else stt_model), False
+
+    say(f"Checking {main_model} speed (up to {PREFLIGHT_SECS} seconds)...")
     status, detail = preflight(main_model)
     problem = None
     if status == "ok":
@@ -103,19 +313,29 @@ def pick_model(main_model, stt_model):
             problem = f"{main_model} answered in {detail} ms (too slow for live voice)."
         else:
             say(f"{main_model} OK ({detail} ms)")
+            cache_write(main_model, None)
     elif status == "slow":
-        problem = f"{main_model} did not answer within 10 seconds."
-    elif status in ("http401", "http403") or BADKEY.search(str(detail)):
-        return main_model, stt_model  # key problem: the main loop shows the key message
+        problem = f"{main_model} did not answer within {PREFLIGHT_SECS} seconds."
+    elif BADKEY.search(str(detail)) or status in ("http401", "http403") or (
+            status == "http400" and re.search(r"API key|API_KEY", str(detail), re.I)):
+        box("API KEY PROBLEM", [
+            "Google rejected your key (invalid, expired or no access).",
+            "Make a new one: https://aistudio.google.com/apikey",
+            'Then run: setx GEMINI_API_KEY "new-key"  and reopen this launcher.',
+            "Test it any time with: Check-GeminiKey.ps1",
+        ])
+        return main_model, stt_model, True
     elif status == "http429":
         problem = f"{main_model} limit is reached right now."
     else:
         problem = f"{main_model} is not available for your key ({status})."
+
     if problem:
+        cache_write(main_model, problem)
         box("USING THE FASTER BACKUP MODEL", [problem, f"Switching to {FALLBACK} for this session."])
         main_model = FALLBACK
         stt_model = FALLBACK if stt_model == MODEL else stt_model
-    return main_model, stt_model
+    return main_model, stt_model, False
 
 
 def countdown(seconds):
@@ -125,14 +345,33 @@ def countdown(seconds):
     print("\r" + " " * 50 + "\r", end="", flush=True)
 
 
+# ---------------------------------------------------------------- main loop
+
 def main():
-    if not os.environ.get("GEMINI_API_KEY"):
-        box("GEMINI_API_KEY missing", ['Run once: setx GEMINI_API_KEY "your-key"', "Then reopen this launcher."])
+    key, stale = load_key()
+    if not key:
+        box("GEMINI_API_KEY missing", [
+            "Get a key: https://aistudio.google.com/apikey",
+            'Run once: setx GEMINI_API_KEY "your-real-key"',
+            "Then close PowerShell and reopen this launcher.",
+        ])
         return 2
+    bad = key_problem(key)
+    if bad:
+        box("YOUR API KEY LOOKS WRONG", [
+            bad,
+            "Make a new one: https://aistudio.google.com/apikey",
+            'Then run: setx GEMINI_API_KEY "your-real-key"  and reopen.',
+        ])
+        return 2
+    if stale:
+        say("Note: an older key was left in this window. Using the key you saved with setx.")
 
     main_model, stt_model = MODEL, STT
     minute_hits = 0
-    main_model, stt_model = pick_model(main_model, stt_model)
+    main_model, stt_model, fatal = pick_model(main_model, stt_model)
+    if fatal:
+        return 2
     say(f"Model: {main_model}   Speech-to-text: {stt_model}   Fallback: {FALLBACK}")
 
     while True:
