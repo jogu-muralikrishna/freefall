@@ -79,7 +79,7 @@ class ProviderError(RuntimeError):
 # not retried.
 BLIP_STATUS = frozenset({429, 500, 502, 503, 504})
 BLIP_WAIT_S = 1.0
-BLIP_MAX_WAIT_S = 5.0
+BLIP_MAX_WAIT_S = 1.0
 _HTTP_STATUS = re.compile(r"\bHTTP (\d{3})\b")
 
 
