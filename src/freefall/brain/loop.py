@@ -585,6 +585,8 @@ class Brain:
     async def _decide(self, questions, *, text: str, images=()) -> list | None:
         if self.decider is None:
             return None
+        if time.monotonic() < getattr(self, "_decider_cooldown_until", 0.0):
+            return None  # rate limited a moment ago: the offline check answers
         t0 = time.perf_counter()
         try:
             # asyncio.timeout, not wait_for: on Python 3.11 wait_for drops a
@@ -592,6 +594,8 @@ class Brain:
             async with asyncio.timeout(8.0):
                 answers = await self.decider.decide(questions, text=text, images=list(images))
         except Exception as exc:
+            if "429" in str(exc) or "quota" in str(exc).lower():
+                self._decider_cooldown_until = time.monotonic() + 60.0
             self.print(f"decide {','.join(q.name for q in questions)} failed: {type(exc).__name__}: {str(exc)[:120]}")
             self._log("decision_error", questions=[q.name for q in questions], error=str(exc)[:300])
             return None
