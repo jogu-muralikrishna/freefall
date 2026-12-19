@@ -1358,7 +1358,13 @@ class Session:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
-                await b.raw(lines)
+                # "Close tab" said in a browser is the user's own request for
+                # exactly that chord: do not ask again (a model's ctrl+w asks).
+                b.gate.spoken_close = intent.shortcut == "close_tab"
+                try:
+                    await b.raw(lines)
+                finally:
+                    b.gate.spoken_close = False
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
